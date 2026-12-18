@@ -8,12 +8,16 @@ kernels (`regime.py`, `momentum.py`, `ta.py`) from the Tier-2 modular skill libr
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import math
 import os
 import subprocess
 import sys
+import tempfile
+import threading
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -32,6 +36,54 @@ REPORT_HTML_PATH = OUTPUT_DIR / "arthasignal_report.html"
 MOMENTUM_SCRIPT = SKILLS_DIR / "momentum-scanner" / "scripts" / "momentum.py"
 REGIME_SCRIPT = SKILLS_DIR / "market-regime" / "scripts" / "regime.py"
 TA_SCRIPT = SKILLS_DIR / "technical-analysis" / "scripts" / "ta.py"
+
+_PIPELINE_LOCK = threading.Lock()
+_TA_MOD_LOCK = threading.Lock()
+_TA_MODULE = None
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write text atomically via a same-directory temporary file and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=path.parent,
+            prefix=f".{path.stem}_",
+            suffix=path.suffix,
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _atomic_write_csv(df: pd.DataFrame, path: Path) -> None:
+    """Write a DataFrame CSV atomically so concurrent readers never observe partial files."""
+    _atomic_write_text(path, df.to_csv(index=False))
+
+
+def _load_ta_module():
+    """Load technical-analysis/scripts/ta.py once in-process (thread-safe)."""
+    global _TA_MODULE
+    if _TA_MODULE is not None:
+        return _TA_MODULE
+    with _TA_MOD_LOCK:
+        if _TA_MODULE is not None:
+            return _TA_MODULE
+        spec = importlib.util.spec_from_file_location("arthasignal_ta_kernel", TA_SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _TA_MODULE = mod
+        return mod
 
 # Current NIFTY 50 constituents (NSE symbols) mapped to sector groups
 NIFTY50_SECTORS = {
@@ -107,7 +159,7 @@ def _save_ohlcv_csv(df: pd.DataFrame, out_path: Path) -> bool:
     clean["Date"] = pd.to_datetime(clean[date_col]).dt.strftime("%Y-%m-%d")
     clean = clean[["Date", "Open", "High", "Low", "Close", "Volume"]]
     clean["Volume"] = clean["Volume"].fillna(0).astype(float)
-    clean.to_csv(out_path, index=False)
+    _atomic_write_csv(clean, out_path)
     return True
 
 
@@ -314,67 +366,72 @@ def _sanitize_watchlist(watchlist: list[dict]) -> list[dict]:
     return sanitized
 
 
-def enrich_with_ta(rows: list[dict]) -> list[dict]:
-    """Attach sector, RSI-14, SMA-50/200 status, and 60-day sparkline closes to each RS row."""
-    enriched = []
-    for row in rows:
-        sym = row["symbol"]
-        csv_path = NIFTY_DIR / f"{sym}.csv"
-        spark = []
-        rsi14 = None
-        above_sma50 = None
-        above_sma200 = None
-        last_close = None
-        day_chg_pct = None
-        turnover_cr = row.get("liquidity", {}).get("avg_turnover_cr")
+def _enrich_single_row(row: dict, ta_mod) -> dict:
+    """Compute sector, Wilder RSI-14, SMA-50/200 status, turnover, and sparkline for one row."""
+    sym = row["symbol"]
+    csv_path = NIFTY_DIR / f"{sym}.csv"
+    spark = []
+    rsi14 = None
+    above_sma50 = None
+    above_sma200 = None
+    last_close = None
+    day_chg_pct = None
+    turnover_cr = row.get("liquidity", {}).get("avg_turnover_cr")
 
-        if csv_path.exists():
-            df = pd.read_csv(csv_path)
-            if len(df) >= 2:
-                closes = df["Close"].astype(float)
-                last_close = round(float(closes.iloc[-1]), 2)
-                prev_close = float(closes.iloc[-2])
-                day_chg_pct = round(((last_close - prev_close) / prev_close) * 100, 2) if prev_close else None
-                spark = [round(float(x), 2) for x in closes.tail(60).tolist()]
+    if csv_path.exists():
+        df = pd.read_csv(csv_path)
+        if len(df) >= 2:
+            closes = df["Close"].astype(float)
+            last_close = round(float(closes.iloc[-1]), 2)
+            prev_close = float(closes.iloc[-2])
+            day_chg_pct = round(((last_close - prev_close) / prev_close) * 100, 2) if prev_close else None
+            spark = [round(float(x), 2) for x in closes.tail(60).tolist()]
 
-                # SMA 50, SMA 200 & 20-day avg traded value (₹ crore)
-                if len(closes) >= 50:
-                    above_sma50 = bool(closes.iloc[-1] > closes.tail(50).mean())
-                if len(closes) >= 200:
-                    above_sma200 = bool(closes.iloc[-1] > closes.tail(200).mean())
-                if "Volume" in df.columns and len(df) >= 20:
-                    tv = (closes * df["Volume"].astype(float)).tail(20).mean() / 1e7
-                    if math.isfinite(float(tv)):
-                        turnover_cr = round(float(tv), 1)
+            # SMA 50, SMA 200 & 20-day avg traded value (₹ crore)
+            if len(closes) >= 50:
+                above_sma50 = bool(closes.iloc[-1] > closes.tail(50).mean())
+            if len(closes) >= 200:
+                above_sma200 = bool(closes.iloc[-1] > closes.tail(200).mean())
+            if "Volume" in df.columns and len(df) >= 20:
+                tv = (closes * df["Volume"].astype(float)).tail(20).mean() / 1e7
+                if math.isfinite(float(tv)):
+                    turnover_cr = round(float(tv), 1)
 
-            # Execute ta.py for exact Wilder RSI-14
+            # In-process Wilder RSI-14 via ta.py (avoids 50x subprocess startup overhead)
             try:
-                ta_json = run_skill_json(TA_SCRIPT, ["summary", "--csv", f"data/nifty50/{sym}.csv"])
-                rsi_sig = ta_json.get("dashboard", {}).get("signals", {}).get("RSI(14)")
-                if isinstance(rsi_sig, list) and rsi_sig:
-                    rsi_val = float(str(rsi_sig[0]).split()[0])
-                    if math.isfinite(rsi_val):
-                        rsi14 = round(rsi_val, 1)
+                rsi_series = ta_mod.rsi(closes.tolist(), 14)
+                rsi_val = rsi_series[-1] if rsi_series else None
+                if rsi_val is not None and math.isfinite(float(rsi_val)):
+                    rsi14 = round(float(rsi_val), 1)
             except Exception:
                 rsi14 = None
 
-        enriched.append({
-            "symbol": sym,
-            "sector": NIFTY50_SECTORS.get(sym, "Other"),
-            "close": last_close,
-            "day_chg_pct": day_chg_pct,
-            "rs_rating": row.get("rating"),
-            "returns": row.get("returns", {}),
-            "from_high_pct": row.get("from_high_pct"),
-            "rs_line_state": (row.get("rs_line") or {}).get("state"),
-            "rs_new_high": str((row.get("rs_line") or {}).get("state", "")).startswith("new high"),
-            "rsi14": rsi14,
-            "above_sma50": above_sma50,
-            "above_sma200": above_sma200,
-            "avg_turnover_cr": turnover_cr,
-            "sparkline": spark,
-        })
-    return enriched
+    return {
+        "symbol": sym,
+        "sector": NIFTY50_SECTORS.get(sym, "Other"),
+        "close": last_close,
+        "day_chg_pct": day_chg_pct,
+        "rs_rating": row.get("rating"),
+        "returns": row.get("returns", {}),
+        "from_high_pct": row.get("from_high_pct"),
+        "rs_line_state": (row.get("rs_line") or {}).get("state"),
+        "rs_new_high": str((row.get("rs_line") or {}).get("state", "")).startswith("new high"),
+        "rsi14": rsi14,
+        "above_sma50": above_sma50,
+        "above_sma200": above_sma200,
+        "avg_turnover_cr": turnover_cr,
+        "sparkline": spark,
+    }
+
+
+def enrich_with_ta(rows: list[dict]) -> list[dict]:
+    """Attach sector, RSI-14, SMA-50/200 status, and 60-day sparkline closes in parallel."""
+    if not rows:
+        return []
+    ta_mod = _load_ta_module()
+    workers = min(8, len(rows))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(lambda r: _enrich_single_row(r, ta_mod), rows))
 
 
 def build_report_html(payload: dict, live_server: bool = False, embed_streamlit: bool = False) -> str:
@@ -1092,88 +1149,102 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
 
 
 def generate_report() -> dict:
-    """Fetch NIFTY 50 data, run quantitative skill engines, save outputs, and return payload."""
-    fetch_info = fetch_nifty50_data(period="2y")
+    """Fetch NIFTY 50 data, run quantitative skill kernels, save outputs atomically, and return payload."""
+    with _PIPELINE_LOCK:
+        fetch_info = fetch_nifty50_data(period="2y")
 
-    # 1. Market regime via regime.py
-    regime_args = ["status", "--csv", "data/NIFTY.csv"]
-    if fetch_info["vix"] is not None:
-        regime_args.extend(["--vix", str(fetch_info["vix"])])
-    try:
-        regime_data = run_skill_json(REGIME_SCRIPT, regime_args)
-    except Exception as exc:
-        regime_data = {"regime": "confirmed", "warning": str(exc)}
-    regime_label = detect_regime_label(regime_data)
+        # 1. Run regime.py and momentum.py rs concurrently (independent inputs)
+        regime_args = ["status", "--csv", "data/NIFTY.csv"]
+        if fetch_info["vix"] is not None:
+            regime_args.extend(["--vix", str(fetch_info["vix"])])
 
-    # 2. Full RS table + regime-conditioned scan via momentum.py
-    rs_data = run_skill_json(
-        MOMENTUM_SCRIPT,
-        ["rs", "--csv-dir", "data/nifty50", "--benchmark-csv", "data/NIFTY.csv"],
-    )
-    scan_data = run_skill_json(
-        MOMENTUM_SCRIPT,
-        [
-            "scan",
-            "--csv-dir",
-            "data/nifty50",
-            "--benchmark-csv",
-            "data/NIFTY.csv",
-            "--regime",
-            regime_label,
-            "--top",
-            "15",
-        ],
-    )
+        def _run_regime() -> dict:
+            try:
+                return run_skill_json(REGIME_SCRIPT, regime_args)
+            except Exception as exc:
+                return {"regime": "confirmed", "warning": str(exc)}
 
-    stocks_enriched = enrich_with_ta(rs_data.get("ratings", []))
-    watchlist_clean = _sanitize_watchlist(scan_data.get("watchlist", []))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            regime_fut = pool.submit(_run_regime)
+            rs_fut = pool.submit(
+                run_skill_json,
+                MOMENTUM_SCRIPT,
+                ["rs", "--csv-dir", "data/nifty50", "--benchmark-csv", "data/NIFTY.csv"],
+            )
+            regime_data = regime_fut.result()
+            rs_data = rs_fut.result()
 
-    as_of_raw = rs_data.get("as_of") or datetime.now(IST).date().isoformat()
-    as_of_str = str(as_of_raw)[:10]
+        regime_label = detect_regime_label(regime_data)
 
-    payload = {
-        "as_of": as_of_str,
-        "generated_at_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST"),
-        "india_vix": fetch_info["vix"],
-        "nifty_index": fetch_info.get("nifty_index"),
-        "regime_label": regime_label,
-        "regime_detail": regime_data,
-        "bench_rating": rs_data.get("bench_rating"),
-        "candidates": scan_data.get("candidates", 0),
-        "watchlist": watchlist_clean,
-        "rejected": scan_data.get("rejected", {}),
-        "stocks": stocks_enriched,
-    }
+        # 2. Regime-conditioned scan + parallel in-process TA enrichment
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            scan_fut = pool.submit(
+                run_skill_json,
+                MOMENTUM_SCRIPT,
+                [
+                    "scan",
+                    "--csv-dir",
+                    "data/nifty50",
+                    "--benchmark-csv",
+                    "data/NIFTY.csv",
+                    "--regime",
+                    regime_label,
+                    "--top",
+                    "15",
+                ],
+            )
+            stocks_fut = pool.submit(enrich_with_ta, rs_data.get("ratings", []))
+            scan_data = scan_fut.result()
+            stocks_enriched = stocks_fut.result()
 
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    json_path = OUTPUT_DIR / "momentum_report.json"
-    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        watchlist_clean = _sanitize_watchlist(scan_data.get("watchlist", []))
 
-    csv_rows = []
-    for s in stocks_enriched:
-        csv_rows.append({
-            "Symbol": s["symbol"],
-            "Sector": s["sector"],
-            "RS_Rating": s["rs_rating"],
-            "Close": s["close"],
-            "1D_Chg_%": s["day_chg_pct"],
-            "3M_%": s["returns"].get("3m"),
-            "6M_%": s["returns"].get("6m"),
-            "9M_%": s["returns"].get("9m"),
-            "12M_%": s["returns"].get("12m"),
-            "vs_52wH_%": s["from_high_pct"],
-            "RS_Line_State": s["rs_line_state"],
-            "RSI_14": s["rsi14"],
-            "Above_50DMA": s["above_sma50"],
-            "Above_200DMA": s["above_sma200"],
-            "Avg_Turnover_Cr": s["avg_turnover_cr"],
-        })
-    pd.DataFrame(csv_rows).to_csv(OUTPUT_DIR / "nifty50_rs_table.csv", index=False)
+        as_of_raw = rs_data.get("as_of") or datetime.now(IST).date().isoformat()
+        as_of_str = str(as_of_raw)[:10]
 
-    REPORT_HTML_PATH.write_text(build_report_html(payload), encoding="utf-8")
+        payload = {
+            "as_of": as_of_str,
+            "generated_at_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST"),
+            "india_vix": fetch_info["vix"],
+            "nifty_index": fetch_info.get("nifty_index"),
+            "regime_label": regime_label,
+            "regime_detail": regime_data,
+            "bench_rating": rs_data.get("bench_rating"),
+            "candidates": scan_data.get("candidates", 0),
+            "watchlist": watchlist_clean,
+            "rejected": scan_data.get("rejected", {}),
+            "stocks": stocks_enriched,
+        }
 
-    print(f"Done! Wrote:\n  - {json_path}\n  - {OUTPUT_DIR / 'nifty50_rs_table.csv'}\n  - {REPORT_HTML_PATH}")
-    return payload
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        json_path = OUTPUT_DIR / "momentum_report.json"
+        _atomic_write_text(json_path, json.dumps(payload, indent=2, ensure_ascii=False))
+
+        csv_rows = []
+        for s in stocks_enriched:
+            csv_rows.append({
+                "Symbol": s["symbol"],
+                "Sector": s["sector"],
+                "RS_Rating": s["rs_rating"],
+                "Close": s["close"],
+                "1D_Chg_%": s["day_chg_pct"],
+                "3M_%": s["returns"].get("3m"),
+                "6M_%": s["returns"].get("6m"),
+                "9M_%": s["returns"].get("9m"),
+                "12M_%": s["returns"].get("12m"),
+                "vs_52wH_%": s["from_high_pct"],
+                "RS_Line_State": s["rs_line_state"],
+                "RSI_14": s["rsi14"],
+                "Above_50DMA": s["above_sma50"],
+                "Above_200DMA": s["above_sma200"],
+                "Avg_Turnover_Cr": s["avg_turnover_cr"],
+            })
+        _atomic_write_csv(pd.DataFrame(csv_rows), OUTPUT_DIR / "nifty50_rs_table.csv")
+
+        _atomic_write_text(REPORT_HTML_PATH, build_report_html(payload))
+
+        print(f"Done! Wrote:\n  - {json_path}\n  - {OUTPUT_DIR / 'nifty50_rs_table.csv'}\n  - {REPORT_HTML_PATH}")
+        return payload
 
 
 def main(open_browser: bool = True) -> int:

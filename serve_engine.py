@@ -1,32 +1,58 @@
 #!/usr/bin/env python3
-"""ArthaSignal — Tier-1 Live Inference Server (port 8765).
+"""ArthaSignal — Async ASGI Live Inference Server (Starlette + Uvicorn, port 8765).
 
-Serves the Interactive Quantitative Report on http://127.0.0.1:8765 using stdlib
-ThreadingHTTPServer + threading.Lock() and exposes structured JSON contracts:
+Serves the Interactive Quantitative Report on http://127.0.0.1:8765 using an async
+ASGI event loop with single-flight request coalescing and thread-pool offloading:
   - GET  /            -> Interactive Quantitative Report HTML
   - GET  /api/data    -> Latest cached momentum report JSON
-  - POST /api/refresh -> Re-fetches yfinance quotes, re-runs kernels, returns JSON
-  - GET  /healthz     -> Health check endpoint
+  - POST /api/refresh -> Single-flight coalesced refresh across concurrent callers
+  - GET  /healthz     -> Async health check endpoint
 """
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import socket
 import threading
 import webbrowser
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import asynccontextmanager
 from pathlib import Path
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse
+from starlette.routing import Route
 
 import run_pipeline
 
 PROJECT_DIR = Path(__file__).resolve().parent
 REPORT_PATH = PROJECT_DIR / "output" / "momentum_report.json"
+NO_STORE_HEADERS = {"Cache-Control": "no-store"}
 
 _STATE_LOCK = threading.Lock()
-_REFRESH_LOCK = threading.Lock()
 _LATEST_PAYLOAD: dict | None = None
 _LATEST_MTIME_NS: int | None = None
+
+_FLIGHT_LOCK: asyncio.Lock | None = None
+_INFLIGHT_TASK: asyncio.Task[dict] | None = None
+_REFRESH_ON_START = False
+
+
+def _get_flight_lock() -> asyncio.Lock:
+    """Lazily bind the single-flight asyncio.Lock to the active event loop."""
+    global _FLIGHT_LOCK
+    if _FLIGHT_LOCK is None:
+        _FLIGHT_LOCK = asyncio.Lock()
+    return _FLIGHT_LOCK
+
+
+def _reset_async_state() -> None:
+    """Reset event-loop-bound state (used when starting a fresh loop or test suite)."""
+    global _FLIGHT_LOCK, _INFLIGHT_TASK
+    _FLIGHT_LOCK = None
+    _INFLIGHT_TASK = None
 
 
 def _load_or_build_initial(refresh_on_start: bool) -> dict:
@@ -54,95 +80,113 @@ def _get_latest() -> dict:
     return _load_or_build_initial(refresh_on_start=False)
 
 
-def _refresh_now() -> dict:
-    """Thread-safe refresh: fetches fresh yfinance data and updates cached payload."""
+def _run_refresh_blocking() -> dict:
+    """Run synchronous pipeline in a worker thread and update in-memory cache."""
     global _LATEST_PAYLOAD, _LATEST_MTIME_NS
-    with _REFRESH_LOCK:
-        data = run_pipeline.generate_report()
-        mtime = REPORT_PATH.stat().st_mtime_ns if REPORT_PATH.exists() else None
-        with _STATE_LOCK:
-            _LATEST_PAYLOAD = data
-            _LATEST_MTIME_NS = mtime
-        return data
+    data = run_pipeline.generate_report()
+    mtime = REPORT_PATH.stat().st_mtime_ns if REPORT_PATH.exists() else None
+    with _STATE_LOCK:
+        _LATEST_PAYLOAD = data
+        _LATEST_MTIME_NS = mtime
+    return data
 
 
-class EngineHandler(BaseHTTPRequestHandler):
-    """HTTP request handler serving Interactive Quantitative Report HTML and JSON refresh endpoints."""
+async def _refresh_single_flight() -> dict:
+    """Coalesce concurrent /api/refresh requests into a single in-flight pipeline execution."""
+    global _INFLIGHT_TASK
+    lock = _get_flight_lock()
+    async with lock:
+        if _INFLIGHT_TASK is None or _INFLIGHT_TASK.done():
+            _INFLIGHT_TASK = asyncio.create_task(asyncio.to_thread(_run_refresh_blocking))
+        task = _INFLIGHT_TASK
 
-    def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _send_json(self, status: int, obj: dict) -> None:
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self._send_bytes(status, "application/json; charset=utf-8", body)
-
-    def do_GET(self) -> None:  # noqa: N802
-        path = self.path.split("?", 1)[0]
-        if path in ("/", "/index.html", "/arthasignal_report.html"):
-            html = run_pipeline.build_report_html(_get_latest(), live_server=True).encode("utf-8")
-            self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", html)
-            return
-        if path == "/api/data":
-            self._send_json(HTTPStatus.OK, {"ok": True, "data": _get_latest()})
-            return
-        if path == "/healthz":
-            self._send_json(HTTPStatus.OK, {"ok": True})
-            return
-        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
-
-    def do_POST(self) -> None:  # noqa: N802
-        path = self.path.split("?", 1)[0]
-        if path == "/api/refresh":
-            try:
-                data = _refresh_now()
-                self._send_json(HTTPStatus.OK, {"ok": True, "data": data})
-            except Exception as exc:
-                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
-            return
-        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
-
-    def log_message(self, format: str, *args) -> None:  # noqa: A002
-        print(f"[{self.log_date_time_string()}] {format % args}")
+    try:
+        return await asyncio.shield(task)
+    finally:
+        if task.done():
+            async with lock:
+                if _INFLIGHT_TASK is task:
+                    _INFLIGHT_TASK = None
 
 
-class ExclusiveHTTPServer(ThreadingHTTPServer):
-    """Prevent duplicate listeners on the same Windows port."""
+@asynccontextmanager
+async def lifespan(_app: Starlette):
+    """Warm up cached payload before accepting requests and reset loop-bound state on shutdown."""
+    _reset_async_state()
+    await asyncio.to_thread(_load_or_build_initial, _REFRESH_ON_START)
+    try:
+        yield
+    finally:
+        _reset_async_state()
 
-    allow_reuse_address = False
+
+async def home_page(_request: Request) -> HTMLResponse:
+    payload = await asyncio.to_thread(_get_latest)
+    html = await asyncio.to_thread(run_pipeline.build_report_html, payload, True, False)
+    return HTMLResponse(html, headers=NO_STORE_HEADERS)
+
+
+async def api_data(_request: Request) -> JSONResponse:
+    payload = await asyncio.to_thread(_get_latest)
+    return JSONResponse({"ok": True, "data": payload}, headers=NO_STORE_HEADERS)
+
+
+async def api_refresh(_request: Request) -> JSONResponse:
+    try:
+        data = await _refresh_single_flight()
+        return JSONResponse({"ok": True, "data": data}, headers=NO_STORE_HEADERS)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500, headers=NO_STORE_HEADERS)
+
+
+async def healthz(_request: Request) -> JSONResponse:
+    return JSONResponse({"ok": True, "mode": "async-asgi"}, headers=NO_STORE_HEADERS)
+
+
+app = Starlette(
+    debug=False,
+    routes=[
+        Route("/", home_page, methods=["GET"]),
+        Route("/index.html", home_page, methods=["GET"]),
+        Route("/arthasignal_report.html", home_page, methods=["GET"]),
+        Route("/api/data", api_data, methods=["GET"]),
+        Route("/api/refresh", api_refresh, methods=["POST"]),
+        Route("/healthz", healthz, methods=["GET"]),
+    ],
+    lifespan=lifespan,
+)
+
+
+def _check_port_available(host: str, port: int) -> None:
+    """Verify target host/port is free before launching Uvicorn."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((host, port))
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="ArthaSignal Live Inference Server.")
+    global _REFRESH_ON_START
+    parser = argparse.ArgumentParser(description="ArthaSignal Async ASGI Live Inference Server.")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
     parser.add_argument("--no-open", action="store_true", help="Do not open browser automatically.")
     parser.add_argument("--refresh-on-start", action="store_true", help="Run a fresh scan before starting server.")
     args = parser.parse_args()
 
-    _load_or_build_initial(refresh_on_start=args.refresh_on_start)
+    _REFRESH_ON_START = bool(args.refresh_on_start)
 
     try:
-        server = ExclusiveHTTPServer((args.host, args.port), EngineHandler)
+        _check_port_available(args.host, args.port)
     except OSError as exc:
         print(f"Port {args.port} is already in use ({exc}). Stop the existing server before starting a new one.")
         return 1
+
     url = f"http://{args.host}:{args.port}/"
-    print(f"ArthaSignal Live Inference Server running at {url} (Press Ctrl+C to stop)")
+    print(f"ArthaSignal Async Live Inference Server running at {url} (Press Ctrl+C to stop)")
 
     if not args.no_open:
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
 
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\nShutting down ArthaSignal Live Inference Server...")
-    finally:
-        server.server_close()
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
 
 

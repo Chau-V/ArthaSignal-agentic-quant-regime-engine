@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import importlib.util
+import asyncio
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 SKILLS_DIR = PROJECT_DIR / ".agents" / "skills"
@@ -17,6 +22,8 @@ if str(PROJECT_DIR) not in sys.path:
 
 import run_ablation  # noqa: E402
 import run_pipeline  # noqa: E402
+import serve_engine  # noqa: E402
+import streamlit_app  # noqa: E402
 
 
 def _load_module(name: str, path: Path):
@@ -247,6 +254,7 @@ class TestHygieneAndArtifacts(unittest.TestCase):
 
     def test_project_surfaces_hygiene(self) -> None:
         files_to_check = [
+            PROJECT_DIR / "run_pipeline.py",
             PROJECT_DIR / "serve_engine.py",
             PROJECT_DIR / "streamlit_app.py",
             PROJECT_DIR / "run_ablation.py",
@@ -311,6 +319,94 @@ class TestAblationBenchmark(unittest.TestCase):
             self.assertIn("donchian-breakout", md)
             self.assertIn("Regime-Gated", md)
             self.assertIn("buy-and-hold", md)
+
+
+class TestAsyncAndConcurrency(unittest.TestCase):
+    """Verify async ASGI routes, single-flight coalescing, and atomic file writes."""
+
+    def test_atomic_write_text_leaves_no_temp_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.json"
+            run_pipeline._atomic_write_text(target, '{"ok": true}')
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"ok": true}')
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["report.json"])
+
+    def test_serve_engine_single_flight_coalescing(self) -> None:
+        calls = 0
+        call_lock = threading.Lock()
+        sample = {"as_of": "2026-12-18", "generated_at_ist": "2026-12-18 23:00:00 IST", "stocks": []}
+
+        def slow_generate() -> dict:
+            nonlocal calls
+            time.sleep(0.08)
+            with call_lock:
+                calls += 1
+            return sample
+
+        serve_engine._reset_async_state()
+
+        async def run_concurrent() -> list[dict]:
+            return await asyncio.gather(*(serve_engine._refresh_single_flight() for _ in range(5)))
+
+        with patch.object(run_pipeline, "generate_report", side_effect=slow_generate):
+            results = asyncio.run(run_concurrent())
+
+        self.assertEqual(calls, 1)
+        self.assertEqual(len(results), 5)
+        self.assertTrue(all(r["as_of"] == "2026-12-18" for r in results))
+        serve_engine._reset_async_state()
+
+    def test_serve_engine_asgi_healthz(self) -> None:
+        messages: list[dict] = []
+
+        async def receive() -> dict:
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(msg: dict) -> None:
+            messages.append(msg)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/healthz",
+            "raw_path": b"/healthz",
+            "query_string": b"",
+            "headers": [],
+            "client": ("127.0.0.1", 12345),
+            "server": ("127.0.0.1", 8765),
+        }
+        asyncio.run(serve_engine.app(scope, receive, send))
+        self.assertEqual(messages[0]["status"], 200)
+        body = json.loads(messages[1]["body"].decode("utf-8"))
+        self.assertEqual(body, {"ok": True, "mode": "async-asgi"})
+
+    def test_streamlit_single_flight_refresh_coalescing(self) -> None:
+        calls = 0
+        call_lock = threading.Lock()
+        sample = {"as_of": "2026-12-18", "generated_at_ist": "2026-12-18 23:00:00 IST", "stocks": []}
+
+        def slow_scan() -> dict:
+            nonlocal calls
+            time.sleep(0.08)
+            with call_lock:
+                calls += 1
+            return sample
+
+        def worker() -> dict:
+            return streamlit_app.refresh_payload(force=True)
+
+        with patch.object(streamlit_app, "run_cached_scan") as mock_scan, \
+             patch.object(streamlit_app, "st") as mock_st:
+            mock_scan.side_effect = slow_scan
+            mock_st.session_state = {}
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                outs = list(pool.map(lambda _: worker(), range(4)))
+
+        self.assertEqual(calls, 1)
+        self.assertEqual(len(outs), 4)
 
 
 if __name__ == "__main__":

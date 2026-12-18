@@ -26,7 +26,7 @@ flowchart LR
     Momentum --> TA["Tier-1 Kernel: ta.py (Wilder RSI-14, DMAs, Turnover)"]
     TA --> Orchestrator["run_pipeline.py (JSON + CSV + HTML Builder)"]
     Orchestrator --> S1["output/arthasignal_report.html (Static Report)"]
-    Orchestrator --> S2["serve_engine.py (Live Inference Server :8765)"]
+    Orchestrator --> S2["serve_engine.py (Starlette + Uvicorn ASGI :8765)"]
     Orchestrator --> S3["streamlit_app.py (Live Signal Console)"]
     Orchestrator --> S4["arthasignal_lab.ipynb (Jupyter Research Lab)"]
     Orchestrator --> S5[".github/workflows/deploy.yml (CI + GitHub Pages)"]
@@ -108,7 +108,7 @@ To test **RQ2** empirically without look-ahead bias, [run_ablation.py](run_ablat
 | Dimension | Specification / Nuance | Why It Matters in Production |
 | :--- | :--- | :--- |
 | **Two-Tier Control Separation** | Deterministic Python pipeline ([run_pipeline.py](run_pipeline.py)) separated from Tier-2 `--json` agent skills ([.agents/skills/](.agents/skills/)) | Guarantees reproducible scheduled snapshots while giving LLM agents verifiable numerical tools |
-| **Concurrency & Caching** | [streamlit_app.py](streamlit_app.py) uses `@st.cache_data(ttl=15)` + `threading.Lock()`; [serve_engine.py](serve_engine.py) serializes scans via `ThreadingHTTPServer` + `threading.Lock()` | Prevents concurrent yfinance rate-limit spikes under multi-user or auto-refresh traffic |
+| **Concurrency, Async & Caching** | [serve_engine.py](serve_engine.py) uses Starlette + Uvicorn async ASGI with `asyncio.shield` single-flight coalescing; [streamlit_app.py](streamlit_app.py) uses `@st.cache_data(ttl=180)` + `Future` single-flight coalescing; [run_pipeline.py](run_pipeline.py) parallelizes TA enrichment and uses atomic `os.replace` writes | Eliminates duplicate yfinance scans under simultaneous refresh clicks and guarantees zero partial-file reads |
 | **Cross-Platform I/O Isolation** | Skill subprocesses enforce `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8` | Eliminates Windows cp1252 encoding failures on Unicode glyphs (₹, →, ≥) |
 | **Automated CI/CD Quality Gates** | [.github/workflows/deploy.yml](.github/workflows/deploy.yml) runs `py_compile`, offline `unittest` ([tests/](tests/)), and scheduled builds every **15 minutes** during NSE hours (09:15–15:45 IST, Mon–Fri) | Blocks regressions in RS math, Wilder RSI(14), regime gating, or path/artifact hygiene prior to deployment |
 | **Empirical Data Caveats** | Uses delayed public yfinance feeds, raw split-adjusted OHLCV (`auto_adjust=False`), and current index constituents | Built for swing/EOD research and screening rather than tick-level execution |
@@ -120,12 +120,13 @@ Every commit and scheduled build runs automated offline checks in [tests/test_ar
 * Wilder RSI(14) smoothing recursion and edge cases (all-up 100.0, flat 50.0).
 * Regime state mapping and exposure ceiling gating (correction=0, rally=1, pressure=2, confirmed=5).
 * Offline ablation benchmark aggregation ([run_ablation.py](run_ablation.py)) and zero local-path or legacy-brand leakage across generated HTML/JSON artifacts.
+* Async ASGI `/healthz` routing, single-flight refresh coalescing across concurrent `serve_engine.py` and `streamlit_app.py` callers, and atomic temp-file writes.
 
 ## Tech Stack
 
 * **Core & Data Engineering:** Python 3.11, pandas, yfinance, requests
 * **Agentic & Quantitative Architecture:** 35 modular `--json` skill engines (.agents/skills/), regime.py, momentum.py, ta.py, backtest.py
-* **Visualization & Serving Interfaces:** Tailwind CSS & JavaScript, ThreadingHTTPServer, Streamlit, Jupyter Notebook ([arthasignal_lab.ipynb](arthasignal_lab.ipynb))
+* **Visualization & Serving Interfaces:** Tailwind CSS & JavaScript, Starlette + Uvicorn (async ASGI), Streamlit, Jupyter Notebook ([arthasignal_lab.ipynb](arthasignal_lab.ipynb))
 * **Deployment & CI/CD:** GitHub Actions ([.github/workflows/deploy.yml](.github/workflows/deploy.yml)), GitHub Pages, Streamlit Community Cloud
 
 ## Project Structure
@@ -138,7 +139,7 @@ ArthaSignal-agentic-quant-regime-engine/
 ├── tests/                       # Offline deterministic unit tests (RS, RSI, regime, ablation, hygiene)
 ├── run_pipeline.py              # Tier-1 deterministic pipeline & report/JSON/CSV builder
 ├── run_ablation.py              # Reproducible offline regime-gating ablation benchmark
-├── serve_engine.py              # Local Live Inference Server (ThreadingHTTPServer :8765)
+├── serve_engine.py              # Local Async Live Inference Server (Starlette + Uvicorn :8765)
 ├── streamlit_app.py             # Streamlit Community Cloud Live Signal Console entrypoint
 ├── arthasignal_lab.ipynb        # Interactive Jupyter research & ablation notebook
 └── requirements.txt

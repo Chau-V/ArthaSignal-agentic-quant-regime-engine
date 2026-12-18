@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import Future
 from datetime import timedelta
 from pathlib import Path
 
@@ -18,6 +19,9 @@ import run_pipeline
 
 PROJECT_DIR = Path(__file__).resolve().parent
 _SCAN_LOCK = threading.Lock()
+_FLIGHT_LOCK = threading.Lock()
+_INFLIGHT_FUTURE: Future | None = None
+_LAST_SHARED_SCAN_TS: float = 0.0
 
 st.set_page_config(
     page_title="ArthaSignal — Agentic Quantitative & Regime-Gated Engine",
@@ -149,9 +153,9 @@ st.markdown(
 )
 
 
-@st.cache_data(ttl=15, show_spinner=False)
+@st.cache_data(ttl=180, show_spinner=False)
 def run_cached_scan() -> dict:
-    """Thread-safe scan cached briefly so concurrent sessions share fresh results."""
+    """Thread-safe scan cached for 180s so concurrent sessions share fresh results."""
     with _SCAN_LOCK:
         return run_pipeline.generate_report()
 
@@ -167,10 +171,38 @@ def get_initial_payload() -> dict:
     return st.session_state["payload"]
 
 
-def refresh_payload() -> dict:
-    """Force a fresh yfinance download + engine scan."""
-    run_cached_scan.clear()
-    data = run_cached_scan()
+def refresh_payload(force: bool = True, min_fresh_secs: float = 15.0) -> dict:
+    """Single-flight coalesced refresh: concurrent sessions share one in-flight scan."""
+    global _INFLIGHT_FUTURE, _LAST_SHARED_SCAN_TS
+    if not force and (time.time() - _LAST_SHARED_SCAN_TS) < min_fresh_secs:
+        data = run_cached_scan()
+        st.session_state["payload"] = data
+        st.session_state["last_scan_ts"] = time.time()
+        return data
+
+    leader = False
+    with _FLIGHT_LOCK:
+        if _INFLIGHT_FUTURE is None or _INFLIGHT_FUTURE.done():
+            _INFLIGHT_FUTURE = Future()
+            leader = True
+        fut = _INFLIGHT_FUTURE
+
+    if leader:
+        try:
+            run_cached_scan.clear()
+            data = run_cached_scan()
+            _LAST_SHARED_SCAN_TS = time.time()
+            fut.set_result(data)
+        except Exception as exc:
+            fut.set_exception(exc)
+            raise
+        finally:
+            with _FLIGHT_LOCK:
+                if _INFLIGHT_FUTURE is fut:
+                    _INFLIGHT_FUTURE = None
+    else:
+        data = fut.result()
+
     st.session_state["payload"] = data
     st.session_state["last_scan_ts"] = time.time()
     return data
@@ -286,7 +318,7 @@ def main() -> None:
     @st.fragment(run_every=run_every)
     def live_section() -> None:
         if mode == "Auto" and (time.time() - st.session_state.get("last_scan_ts", 0)) >= max(15, secs - 1):
-            refresh_payload()
+            refresh_payload(force=False, min_fresh_secs=min(15.0, float(secs) * 0.5))
             st.rerun()
 
         html = run_pipeline.build_report_html(
