@@ -401,7 +401,7 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
     header_cls = (
         "hidden"
         if embed_streamlit
-        else "flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-800 pb-5"
+        else "flex flex-col md:flex-row md:items-stretch md:justify-between gap-4 border-b border-slate-800 pb-5"
     )
     refresh_cls = (
         "hidden"
@@ -411,14 +411,14 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
     header_replay = (
         ""
         if embed_streamlit
-        else '<button id="replayBtn" class="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold transition cursor-pointer">Replay Scan Animation</button>'
+        else '<button id="replayBtn" class="h-8 inline-flex items-center px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold transition cursor-pointer">Replay Scan Animation</button>'
     )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ArthaSignal — Agentic Quantitative &amp; Regime-Gated Equity Engine</title>
+  <title>ArthaSignal — Agentic Quantitative &amp; Regime-Gated Engine</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     @keyframes fadeSlideUp {{
@@ -442,17 +442,16 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
   <div id="appWrap" class="{wrap_cls}">
     <!-- Header -->
     <header{hidden_attr} class="{header_cls}">
-      <div>
-        <div class="flex items-center gap-2.5">
-          <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 pulse-dot"></span>
-          <span class="text-xs uppercase tracking-widest text-emerald-400 font-semibold">TIER-1 DETERMINISTIC ENGINE · NSE NIFTY 50 TESTBED</span>
+      <div class="min-w-0 flex flex-col justify-between">
+        <div>
+          <h1 class="text-2xl sm:text-3xl font-bold tracking-tight">ArthaSignal — Agentic Quantitative &amp; Regime-Gated Engine</h1>
+          <p class="text-sm text-slate-300 mt-1.5">Tool-grounded Agentic AI, regime-conditioned non-stationary time-series inference &amp; cross-sectional factor engine</p>
         </div>
-        <h1 class="text-2xl sm:text-3xl font-bold tracking-tight mt-1">ArthaSignal — Agentic Quantitative &amp; Regime-Gated Equity Engine</h1>
-        <p id="metaSubtitle" class="text-sm text-slate-400 mt-1"></p>
+        <p id="metaSubtitle" class="text-xs text-slate-400 mt-3 leading-none"></p>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-col justify-between items-start md:items-end gap-2 shrink-0">
         {header_replay}
-        <span id="regimeBadge" class="px-3 py-2 rounded-lg border text-xs font-semibold"></span>
+        <span id="regimeBadge" class="h-8 inline-flex items-center px-3 rounded-lg border text-xs font-semibold whitespace-nowrap"></span>
       </div>
     </header>
 
@@ -685,7 +684,7 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
         RALLY: "bg-sky-500/15 border-sky-500/40 text-sky-300",
         CORRECTION: "bg-rose-500/15 border-rose-500/40 text-rose-300"
       }};
-      badge.className = "px-3 py-2 rounded-lg border text-xs font-semibold " + (badgeColors[regimeLabel] || badgeColors.CONFIRMED);
+      badge.className = "h-8 inline-flex items-center px-3 rounded-lg border text-xs font-semibold whitespace-nowrap " + (badgeColors[regimeLabel] || badgeColors.CONFIRMED);
       badge.textContent = `Market Regime: ${{regimeLabel}}` + (DATA.india_vix ? ` · VIX ${{DATA.india_vix}}` : "");
 
       const stocks = DATA.stocks || [];
@@ -959,10 +958,10 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
           : "Fetching live yfinance quotes & rescanning...";
       }} else if (isAuto) {{
         const prefix = IS_CLOUD_PAGES ? "Cloud auto-sync" : "Auto refresh";
-        refreshStatus.textContent = `${{prefix}} every ${{intervalLabel}} · Next in ${{fmtCountdown(countdown)}} · Scan: ${{DATA.generated_at_ist || "—"}}`;
+        refreshStatus.textContent = `${{prefix}} every ${{intervalLabel}} · Next in ${{fmtCountdown(countdown)}} · Last Scan: ${{DATA.generated_at_ist || "—"}}`;
       }} else {{
         const prefix = IS_CLOUD_PAGES ? "Cloud manual mode" : "Manual mode";
-        refreshStatus.textContent = `${{prefix}} · Last scan: ${{DATA.generated_at_ist || "—"}}`;
+        refreshStatus.textContent = `${{prefix}} · Last Scan: ${{DATA.generated_at_ist || "—"}}`;
       }}
     }}
 

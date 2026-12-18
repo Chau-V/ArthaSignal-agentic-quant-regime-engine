@@ -239,8 +239,11 @@ class TestHygieneAndArtifacts(unittest.TestCase):
 
         html = run_pipeline.build_report_html(sample_payload)
         self._assert_clean_text(html, "build_report_html() output")
-        self.assertIn("ArthaSignal", html)
-        self.assertIn("TIER-1 DETERMINISTIC ENGINE", html)
+        self.assertIn("ArthaSignal — Agentic Quantitative &amp; Regime-Gated Engine", html)
+        self.assertIn("Tool-grounded Agentic AI, regime-conditioned non-stationary time-series inference &amp; cross-sectional factor engine</p>", html)
+        self.assertIn("· Last Scan:", html)
+        self.assertIn("h-8 inline-flex items-center", html)
+        self.assertNotIn("TIER-1 DETERMINISTIC ENGINE", html)
 
     def test_project_surfaces_hygiene(self) -> None:
         files_to_check = [
@@ -261,7 +264,11 @@ class TestHygieneAndArtifacts(unittest.TestCase):
             self._assert_clean_text(path.read_text(encoding="utf-8"), path.name)
 
         streamlit_src = (PROJECT_DIR / "streamlit_app.py").read_text(encoding="utf-8")
-        self.assertIn("TIER-1 DETERMINISTIC ENGINE", streamlit_src)
+        self.assertIn("ArthaSignal — Agentic Quantitative &amp; Regime-Gated Engine", streamlit_src)
+        self.assertIn("Tool-grounded Agentic AI, regime-conditioned non-stationary time-series inference &amp; cross-sectional factor engine\n", streamlit_src)
+        self.assertIn("· Last Scan:", streamlit_src)
+        self.assertIn("height:2.15rem", streamlit_src)
+        self.assertNotIn("TIER-1 DETERMINISTIC ENGINE", streamlit_src)
 
 
 class TestAblationBenchmark(unittest.TestCase):

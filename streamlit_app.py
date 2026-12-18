@@ -20,7 +20,7 @@ PROJECT_DIR = Path(__file__).resolve().parent
 _SCAN_LOCK = threading.Lock()
 
 st.set_page_config(
-    page_title="ArthaSignal · Quantitative & Regime-Gated Equity Engine",
+    page_title="ArthaSignal — Agentic Quantitative & Regime-Gated Engine",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -67,13 +67,25 @@ st.markdown(
       div[data-testid="stMainBlockContainer"] div[data-testid="stVerticalBlock"] {
         gap: 1.25rem !important;
       }
-      /* Header row bottom border (replaces extra <hr> block) */
+      /* Header row bottom border & zero stray bottom margin on markdown blocks */
       div[data-testid="stHorizontalBlock"]:has(.replay-btn-anchor) {
         border-bottom: 1px solid #1e293b;
-        padding-bottom: 1.1rem;
+        padding-bottom: 1.25rem;
         margin-bottom: 0 !important;
       }
-      /* Header Replay button (indigo) */
+      div[data-testid="stHorizontalBlock"]:has(.replay-btn-anchor) div[data-testid="stMarkdownContainer"] p:last-child {
+        margin-bottom: 0 !important;
+      }
+      /* Header Replay button (indigo, right-aligned above Market Regime badge) */
+      div[data-testid="stColumn"]:has(.replay-btn-anchor) div[data-testid="stVerticalBlock"] {
+        gap: 0.65rem !important;
+        align-items: flex-end !important;
+      }
+      div[data-testid="stColumn"]:has(.replay-btn-anchor) div[data-testid="stButton"] {
+        width: auto !important;
+        display: flex !important;
+        justify-content: flex-end !important;
+      }
       div[data-testid="stColumn"]:has(.replay-btn-anchor) button {
         background-color: #4f46e5 !important;
         border: 1px solid #4f46e5 !important;
@@ -81,10 +93,14 @@ st.markdown(
         font-size: 0.75rem !important;
         font-weight: 600 !important;
         border-radius: 0.5rem !important;
-        padding: 0.48rem 0.85rem !important;
+        padding: 0 0.85rem !important;
+        height: 2.15rem !important;
         min-height: 2.15rem !important;
-        line-height: 1.2 !important;
+        line-height: 1 !important;
+        display: inline-flex !important;
+        align-items: center !important;
         white-space: nowrap !important;
+        width: auto !important;
       }
       div[data-testid="stColumn"]:has(.replay-btn-anchor) button:hover {
         background-color: #6366f1 !important;
@@ -172,35 +188,31 @@ def render_top_header(payload: dict) -> None:
         "CORRECTION": "background:rgba(244,63,94,0.15); border:1px solid rgba(244,63,94,0.4); color:#fda4af;",
     }.get(regime_label, "background:rgba(16,185,129,0.15); border:1px solid rgba(16,185,129,0.4); color:#6ee7b7;")
 
-    h_left, h_replay, h_badge = st.columns([5.2, 1.35, 1.75], vertical_alignment="center")
+    h_left, h_right = st.columns([6.1, 2.2], vertical_alignment="bottom")
     with h_left:
         st.markdown(
             f"""
             <div>
-              <div style="display:flex; align-items:center; gap:0.6rem;">
-                <span class="pulse-dot"></span>
-                <span style="font-size:0.75rem; text-transform:uppercase; letter-spacing:0.1em; color:#34d399; font-weight:600;">
-                  TIER-1 DETERMINISTIC ENGINE · NSE NIFTY 50 TESTBED
-                </span>
+              <div role="heading" aria-level="1" style="font-size:1.875rem; line-height:2.25rem; font-weight:700; letter-spacing:-0.025em; margin:0; padding:0; color:#f1f5f9;">
+                ArthaSignal — Agentic Quantitative &amp; Regime-Gated Engine
               </div>
-              <div role="heading" aria-level="1" style="font-size:1.875rem; line-height:2.25rem; font-weight:700; letter-spacing:-0.025em; margin:0.25rem 0 0 0; padding:0; color:#f1f5f9;">
-                ArthaSignal — Agentic Quantitative &amp; Regime-Gated Equity Engine
-              </div>
-              <p style="font-size:0.875rem; line-height:1.25rem; color:#94a3b8; margin:0.25rem 0 0 0; padding:0;">
+              <p style="font-size:0.875rem; line-height:1.25rem; color:#cbd5e1; margin:0.375rem 0 0 0; padding:0;">
+                Tool-grounded Agentic AI, regime-conditioned non-stationary time-series inference &amp; cross-sectional factor engine
+              </p>
+              <p style="font-size:0.75rem; line-height:1; color:#94a3b8; margin:0.75rem 0 0 0; padding:0;">
                 As of {payload.get('as_of', '—')} · Benchmark: NIFTY ({payload.get('bench_rating', '—')} RS) · Generated {payload.get('generated_at_ist', '—')}
               </p>
             </div>
             """,
             unsafe_allow_html=True,
         )
-    with h_replay:
+    with h_right:
         st.markdown('<span class="replay-btn-anchor"></span>', unsafe_allow_html=True)
-        if st.button("Replay Scan Animation", key="replay_header_btn", use_container_width=True):
+        if st.button("Replay Scan Animation", key="replay_header_btn"):
             st.session_state["replay_nonce"] = st.session_state.get("replay_nonce", 0) + 1
-    with h_badge:
         st.markdown(
-            f"<div style='text-align:right;'>"
-            f"<span style='{badge_styles} padding:0.5rem 0.75rem; border-radius:0.5rem; font-size:0.75rem; font-weight:600; display:inline-block; white-space:nowrap;'>"
+            f"<div style='text-align:right; width:100%; margin:0; padding:0; line-height:1;'>"
+            f"<span style='{badge_styles} box-sizing:border-box; height:2.15rem; padding:0 0.75rem; border-radius:0.5rem; font-size:0.75rem; line-height:1; font-weight:600; display:inline-flex; align-items:center; white-space:nowrap;'>"
             f"Market Regime: {regime_label}{vix_text}</span></div>",
             unsafe_allow_html=True,
         )
@@ -253,9 +265,9 @@ def main() -> None:
         secs = int(interval_val) * 60 if interval_unit == "minutes" else max(15, int(interval_val))
         interval_label = f"{secs // 60}m" if secs % 60 == 0 and secs >= 60 else f"{secs}s"
         status_text = (
-            f"Auto live scan every {interval_label} · Scan: {st.session_state['payload'].get('generated_at_ist', '—')}"
+            f"Auto live scan every {interval_label} · Last Scan: {st.session_state['payload'].get('generated_at_ist', '—')}"
             if mode == "Auto"
-            else f"Manual mode · Last scan: {st.session_state['payload'].get('generated_at_ist', '—')}"
+            else f"Manual mode · Last Scan: {st.session_state['payload'].get('generated_at_ist', '—')}"
         )
         with status_col:
             st.markdown(

@@ -1,4 +1,4 @@
-# ArthaSignal — Agentic Quantitative & Regime-Gated Equity Engine
+# ArthaSignal — Agentic Quantitative & Regime-Gated Engine
 
 *Built by Chau* · [Repository](https://github.com/Chau-V/ArthaSignal-agentic-quant-regime-engine) · [Live Interactive System (GitHub Pages)](https://chau-v.github.io/ArthaSignal-agentic-quant-regime-engine/)
 
