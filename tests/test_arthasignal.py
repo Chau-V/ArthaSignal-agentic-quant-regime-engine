@@ -250,6 +250,7 @@ class TestHygieneAndArtifacts(unittest.TestCase):
         self.assertIn("Tool-grounded Agentic AI, regime-conditioned non-stationary time-series inference &amp; cross-sectional factor engine</p>", html)
         self.assertIn("· Last Scan:", html)
         self.assertIn("Auto Live Scan", html)
+        self.assertIn("Starlette/Uvicorn", html)
         self.assertIn("h-8 inline-flex items-center", html)
         self.assertNotIn("TIER-1 DETERMINISTIC ENGINE", html)
         self.assertNotIn("Trigger Cloud Scan", html)

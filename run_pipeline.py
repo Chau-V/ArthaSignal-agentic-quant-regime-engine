@@ -619,7 +619,7 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
     </section>
 
     <footer class="{footer_cls}">
-      <span>Built by Chau using Python, Pandas, yfinance, Tailwind CSS &amp; JavaScript. Served using GitHub Actions / Pages &amp; Streamlit</span>
+      <span>Built by Chau using Python, Pandas, yfinance, Tailwind CSS &amp; JavaScript. Served via Starlette/Uvicorn, GitHub Actions/Pages &amp; Streamlit</span>
       <span>Delayed Market Data · Educational analysis only — not SEBI-registered investment advice</span>
     </footer>
   </div>
