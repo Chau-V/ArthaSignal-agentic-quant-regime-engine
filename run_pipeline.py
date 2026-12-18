@@ -450,9 +450,9 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
         else "max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6"
     )
     footer_cls = (
-        "text-xs text-slate-500 flex flex-wrap justify-between gap-2 pb-2"
+        "text-[11px] text-slate-500 flex flex-wrap lg:flex-nowrap justify-between items-center gap-2 pb-2"
         if embed_streamlit
-        else "text-xs text-slate-500 flex flex-wrap justify-between gap-2 pb-6"
+        else "text-xs text-slate-500 flex flex-wrap lg:flex-nowrap justify-between items-center gap-2 pb-6"
     )
     hidden_attr = " hidden" if embed_streamlit else ""
     header_cls = (
