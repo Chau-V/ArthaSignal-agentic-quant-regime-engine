@@ -4,7 +4,7 @@
 
 An applied AI and quantitative inference engine investigating **tool-grounded agentic reasoning** and **regime-conditioned decisioning** on noisy, non-stationary financial time series (evaluated empirically on the 50-constituent NSE NIFTY 50 microstructure testbed). Rather than permitting an LLM to compute returns, indicators, or risk metrics in-context, ArthaSignal enforces strict separation between stochastic natural-language reasoning and **deterministic Python inference kernels** (`regime.py`, `momentum.py`, `ta.py`, `backtest.py`, and 35 modular `.agents/skills/`) communicating exclusively over structured `--json` contracts.
 
-## Research Questions & Problem Formulation
+## Applied AI Research Focus & Hypotheses
 
 * **RQ1 — Zero-Hallucination Agent-Tool Decoupling:** Can typed `--json` contracts across modular domain kernels eliminate arithmetic and time-series drift while preserving human-auditable rationales?
 * **RQ2 — Regime Conditioning as an Inductive Bias:** Does conditioning cross-sectional momentum qualification on a macro state-machine (`Confirmed`, `Pressure`, `Rally`, `Correction`) reduce tail drawdowns compared to unconditional rule execution?
@@ -34,7 +34,7 @@ flowchart LR
     Skills[".agents/skills/ (35 Tier-2 --json Agent Tools)"] -.->|"Typed Contracts"| Regime
 ```
 
-## Mathematical Formulations & Quantitative Pipeline
+## Methodological Foundations, Feature Engineering & Inference Pipeline
 
 ### 1. Batch Time-Series Ingestion & Timezone Normalization
 
