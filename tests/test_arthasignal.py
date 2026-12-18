@@ -252,6 +252,7 @@ class TestHygieneAndArtifacts(unittest.TestCase):
         self.assertIn("Auto Live Scan", html)
         self.assertIn("h-8 inline-flex items-center", html)
         self.assertNotIn("TIER-1 DETERMINISTIC ENGINE", html)
+        self.assertNotIn("Trigger Cloud Scan", html)
 
     def test_project_surfaces_hygiene(self) -> None:
         files_to_check = [

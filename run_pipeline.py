@@ -514,14 +514,14 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
 
     <!-- Live Refresh Controls -->
     <section{hidden_attr} class="{refresh_cls}">
-      <div class="flex flex-wrap items-center gap-3">
-        <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Data Refresh:</span>
-        <div class="inline-flex rounded-lg bg-slate-950 border border-slate-700 p-0.5 text-xs">
+      <div class="flex flex-wrap lg:flex-nowrap items-center gap-2.5 shrink-0">
+        <span class="text-xs font-semibold uppercase tracking-wider text-slate-400 whitespace-nowrap">Data Refresh:</span>
+        <div class="inline-flex rounded-lg bg-slate-950 border border-slate-700 p-0.5 text-xs shrink-0">
           <button id="modeManualBtn" type="button" class="px-3 py-1.5 rounded-md font-semibold transition cursor-pointer bg-indigo-600 text-white">Manual</button>
           <button id="modeAutoBtn" type="button" class="px-3 py-1.5 rounded-md font-semibold transition cursor-pointer text-slate-300 hover:text-white">Auto</button>
         </div>
 
-        <div id="autoConfigGroup" class="flex items-center gap-2 text-xs">
+        <div id="autoConfigGroup" class="flex items-center gap-2 text-xs shrink-0">
           <label for="intervalValue" class="text-slate-400">Every</label>
           <input id="intervalValue" type="number" min="1" max="1440" value="5" class="w-16 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-indigo-500" />
           <select id="intervalUnit" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500">
@@ -532,12 +532,9 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-3">
-        <span id="refreshStatus" class="text-xs font-mono text-slate-300"></span>
-        <a id="cloudTriggerLink" href="https://github.com/Chau-V/ArthaSignal-agentic-quant-regime-engine/actions/workflows/deploy.yml" target="_blank" rel="noopener noreferrer" class="hidden px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-indigo-300 transition">
-          Trigger Cloud Scan ↗
-        </a>
-        <button id="refreshNowBtn" type="button" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition cursor-pointer">
+      <div class="flex flex-wrap lg:flex-nowrap items-center justify-end gap-3 min-w-0">
+        <span id="refreshStatus" class="text-xs font-mono text-slate-300 truncate"></span>
+        <button id="refreshNowBtn" type="button" class="shrink-0 whitespace-nowrap px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition cursor-pointer">
           Refresh Now
         </button>
       </div>
@@ -973,12 +970,7 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
     const intervalUnitSelect = document.getElementById("intervalUnit");
     const applyIntervalBtn = document.getElementById("applyIntervalBtn");
     const refreshNowBtn = document.getElementById("refreshNowBtn");
-    const cloudTriggerLink = document.getElementById("cloudTriggerLink");
     const refreshStatus = document.getElementById("refreshStatus");
-
-    if (IS_CLOUD_PAGES && cloudTriggerLink) {{
-      cloudTriggerLink.classList.remove("hidden");
-    }}
 
     function syncIntervalInputsFromSeconds() {{
       if (autoSeconds % 60 === 0 && autoSeconds >= 60) {{
