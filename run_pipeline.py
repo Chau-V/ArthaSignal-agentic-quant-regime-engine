@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""NIFTY 50 Momentum Scanner & Animated Dashboard Builder.
+"""ArthaSignal — Quantitative Equity Pipeline & Interactive Report Builder.
 
-Uses yfinance for end-of-day NSE market data and runs the India Trading Skills
-engines (`momentum.py`, `regime.py`, `ta.py`) stored in `.agents/skills/`.
+Fetches NSE market data via yfinance and orchestrates deterministic domain engines
+(`regime.py`, `momentum.py`, `ta.py`) located in `.agents/skills/`.
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ SKILLS_DIR = PROJECT_DIR / ".agents" / "skills"
 DATA_DIR = PROJECT_DIR / "data"
 NIFTY_DIR = DATA_DIR / "nifty50"
 OUTPUT_DIR = PROJECT_DIR / "output"
+REPORT_HTML_PATH = OUTPUT_DIR / "arthasignal_report.html"
 
 MOMENTUM_SCRIPT = SKILLS_DIR / "momentum-scanner" / "scripts" / "momentum.py"
 REGIME_SCRIPT = SKILLS_DIR / "market-regime" / "scripts" / "regime.py"
@@ -255,11 +256,12 @@ def fetch_nifty50_data(period: str = "2y") -> dict:
 
 
 def run_skill_json(script: Path, args: list[str]) -> dict:
-    """Execute one of the India Trading Skills Python scripts and parse its JSON output."""
+    """Execute a modular quantitative skill script with UTF-8 I/O and parse its JSON output."""
     cmd = [sys.executable, str(script), *args, "--json"]
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     proc = subprocess.run(
         cmd,
+        cwd=str(PROJECT_DIR),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -286,6 +288,29 @@ def detect_regime_label(regime_data: dict) -> str:
     if "rally" in raw or "attempt" in raw:
         return "rally"
     return "confirmed"
+
+
+def _sanitize_rel_path(value: str | None) -> str | None:
+    """Normalize any local path reference into a clean project-relative POSIX string."""
+    if not value:
+        return value
+    root_posix = PROJECT_DIR.as_posix().rstrip("/")
+    root_win = str(PROJECT_DIR).rstrip("\\/")
+    cleaned = value.replace(root_win, "").replace(root_posix, "").replace("\\", "/")
+    return cleaned.lstrip("/") if value != cleaned else value.replace("\\", "/")
+
+
+def _sanitize_watchlist(watchlist: list[dict]) -> list[dict]:
+    """Ensure watchlist entries never leak absolute local machine paths."""
+    sanitized = []
+    for item in watchlist:
+        row = dict(item)
+        if "source" in row and isinstance(row["source"], str):
+            row["source"] = _sanitize_rel_path(row["source"])
+        if "handoff" in row and isinstance(row["handoff"], str):
+            row["handoff"] = _sanitize_rel_path(row["handoff"])
+        sanitized.append(row)
+    return sanitized
 
 
 def enrich_with_ta(rows: list[dict]) -> list[dict]:
@@ -321,9 +346,9 @@ def enrich_with_ta(rows: list[dict]) -> list[dict]:
                     if math.isfinite(float(tv)):
                         turnover_cr = round(float(tv), 1)
 
-            # Use India Trading Skills ta.py for exact Wilder RSI-14
+            # Execute ta.py for exact Wilder RSI-14
             try:
-                ta_json = run_skill_json(TA_SCRIPT, ["summary", "--csv", str(csv_path)])
+                ta_json = run_skill_json(TA_SCRIPT, ["summary", "--csv", f"data/nifty50/{sym}.csv"])
                 rsi_sig = ta_json.get("dashboard", {}).get("signals", {}).get("RSI(14)")
                 if isinstance(rsi_sig, list) and rsi_sig:
                     rsi_val = float(str(rsi_sig[0]).split()[0])
@@ -351,24 +376,48 @@ def enrich_with_ta(rows: list[dict]) -> list[dict]:
     return enriched
 
 
-def build_dashboard_html(payload: dict, live_server: bool = False, embed_streamlit: bool = False) -> str:
-    """Build a standalone, animated HTML/Tailwind dashboard embedding the scan JSON."""
+def build_report_html(payload: dict, live_server: bool = False, embed_streamlit: bool = False) -> str:
+    """Build the standalone, animated Interactive Quantitative Report HTML embedding the scan JSON."""
     data_json = json.dumps(payload, ensure_ascii=False)
     live_flag = "true" if live_server else "false"
     embed_flag = "true" if embed_streamlit else "false"
-    body_cls = "bg-slate-950 text-slate-100 antialiased selection:bg-indigo-500 selection:text-white" if embed_streamlit else "bg-slate-950 text-slate-100 min-h-screen antialiased selection:bg-indigo-500 selection:text-white"
-    wrap_cls = "w-full px-0 pt-0 pb-2 space-y-6 flow-root" if embed_streamlit else "max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6"
-    footer_cls = "text-xs text-slate-500 flex flex-wrap justify-between gap-2 pb-2" if embed_streamlit else "text-xs text-slate-500 flex flex-wrap justify-between gap-2 pb-6"
+    body_cls = (
+        "bg-slate-950 text-slate-100 antialiased selection:bg-indigo-500 selection:text-white"
+        if embed_streamlit
+        else "bg-slate-950 text-slate-100 min-h-screen antialiased selection:bg-indigo-500 selection:text-white"
+    )
+    wrap_cls = (
+        "w-full px-0 pt-0 pb-2 space-y-6 flow-root"
+        if embed_streamlit
+        else "max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6"
+    )
+    footer_cls = (
+        "text-xs text-slate-500 flex flex-wrap justify-between gap-2 pb-2"
+        if embed_streamlit
+        else "text-xs text-slate-500 flex flex-wrap justify-between gap-2 pb-6"
+    )
     hidden_attr = " hidden" if embed_streamlit else ""
-    header_cls = "hidden" if embed_streamlit else "flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-800 pb-5"
-    refresh_cls = "hidden" if embed_streamlit else "bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
-    header_replay = "" if embed_streamlit else '<button id="replayBtn" class="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold transition cursor-pointer">Replay Scan Animation</button>'
+    header_cls = (
+        "hidden"
+        if embed_streamlit
+        else "flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-800 pb-5"
+    )
+    refresh_cls = (
+        "hidden"
+        if embed_streamlit
+        else "bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
+    )
+    header_replay = (
+        ""
+        if embed_streamlit
+        else '<button id="replayBtn" class="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold transition cursor-pointer">Replay Scan Animation</button>'
+    )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NIFTY 50 Momentum Dashboard</title>
+  <title>ArthaSignal — Agentic Quantitative &amp; Regime-Gated Equity Engine</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     @keyframes fadeSlideUp {{
@@ -395,9 +444,9 @@ def build_dashboard_html(payload: dict, live_server: bool = False, embed_streaml
       <div>
         <div class="flex items-center gap-2.5">
           <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 pulse-dot"></span>
-          <span class="text-xs uppercase tracking-widest text-emerald-400 font-semibold">NSE NIFTY 50 · MOMENTUM SCREENER</span>
+          <span class="text-xs uppercase tracking-widest text-emerald-400 font-semibold">NSE NIFTY 50 · QUANTITATIVE ENGINE</span>
         </div>
-        <h1 class="text-2xl sm:text-3xl font-bold tracking-tight mt-1">NIFTY 50 Momentum & Relative Strength Dashboard</h1>
+        <h1 class="text-2xl sm:text-3xl font-bold tracking-tight mt-1">ArthaSignal — Agentic Quantitative &amp; Regime-Gated Equity Engine</h1>
         <p id="metaSubtitle" class="text-sm text-slate-400 mt-1"></p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -428,7 +477,7 @@ def build_dashboard_html(payload: dict, live_server: bool = False, embed_streaml
 
       <div class="flex flex-wrap items-center gap-3">
         <span id="refreshStatus" class="text-xs font-mono text-slate-300"></span>
-        <a id="cloudTriggerLink" href="https://github.com/Chau-V/india-stock-momentum-dashboard/actions/workflows/momentum.yml" target="_blank" rel="noopener noreferrer" class="hidden px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-indigo-300 transition">
+        <a id="cloudTriggerLink" href="https://github.com/Chau-V/ArthaSignal-agentic-quant-regime-engine/actions/workflows/deploy.yml" target="_blank" rel="noopener noreferrer" class="hidden px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-indigo-300 transition">
           Trigger Cloud Scan ↗
         </a>
         <button id="refreshNowBtn" type="button" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition cursor-pointer">
@@ -463,7 +512,7 @@ def build_dashboard_html(payload: dict, live_server: bool = False, embed_streaml
       <div class="lg:col-span-2 bg-slate-900/80 border border-slate-800 rounded-xl p-5">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div>
-            <h2 class="text-base font-semibold">Momentum Signals & Leaders (`momentum.py scan`)</h2>
+            <h2 class="text-base font-semibold">Momentum Signals &amp; Leaders (`momentum.py scan`)</h2>
             <p class="text-xs text-slate-400">Bursts, episodic pivots, and RS ≥ 85 leaders near 52-week highs</p>
           </div>
           <span id="candidateCount" class="text-xs font-mono px-2.5 py-1 rounded bg-slate-800 text-slate-300"></span>
@@ -673,7 +722,7 @@ def build_dashboard_html(payload: dict, live_server: bool = False, embed_streaml
         {{ name: "1. Market Data", detail: `${{DATA.stocks.length}} NSE stocks + NIFTY via yfinance` }},
         {{ name: "2. Market Regime", detail: `regime.py → ${{(DATA.regime_label || "confirmed").toUpperCase()}}` }},
         {{ name: "3. Momentum Scan", detail: `momentum.py → RS, bursts & pivots` }},
-        {{ name: "4. TA & Dashboard", detail: `ta.py RSI/DMAs + interactive UI` }}
+        {{ name: "4. TA & Report", detail: `ta.py RSI/DMAs + interactive report` }}
       ];
       const box = document.getElementById("pipelineSteps");
       const timer = document.getElementById("pipelineTimer");
@@ -852,8 +901,8 @@ def build_dashboard_html(payload: dict, live_server: bool = False, embed_streaml
     // Live refresh controller (Manual / Auto with custom interval)
     const IS_CLOUD_PAGES = !IS_LIVE_SERVER && window.location.protocol.startsWith("http");
     const CAN_REFRESH = !IS_EMBED && (IS_LIVE_SERVER || IS_CLOUD_PAGES);
-    const MODE_KEY = IS_CLOUD_PAGES ? "ag_cloud_refresh_mode" : "ag_local_refresh_mode";
-    const SEC_KEY = IS_CLOUD_PAGES ? "ag_cloud_auto_seconds" : "ag_local_auto_seconds";
+    const MODE_KEY = IS_CLOUD_PAGES ? "arthasignal_cloud_refresh_mode" : "arthasignal_local_refresh_mode";
+    const SEC_KEY = IS_CLOUD_PAGES ? "arthasignal_cloud_auto_seconds" : "arthasignal_local_auto_seconds";
     let refreshMode = localStorage.getItem(MODE_KEY) || (IS_CLOUD_PAGES ? "auto" : "manual");
     let autoSeconds = Number(localStorage.getItem(SEC_KEY) || (IS_CLOUD_PAGES ? 900 : 300));
     let countdown = autoSeconds;
@@ -898,7 +947,7 @@ def build_dashboard_html(payload: dict, live_server: bool = False, embed_streaml
 
       if (!CAN_REFRESH) {{
         refreshNowBtn.disabled = true;
-        refreshStatus.textContent = "Static file mode — run python live_dashboard_server.py for live refresh";
+        refreshStatus.textContent = "Static file mode — run python serve_engine.py for live refresh";
         return;
       }}
       refreshNowBtn.disabled = isRefreshing;
@@ -1043,11 +1092,11 @@ def build_dashboard_html(payload: dict, live_server: bool = False, embed_streaml
 
 
 def generate_report() -> dict:
-    """Fetch NIFTY 50 data, run India Trading Skills engines, save outputs, and return payload."""
+    """Fetch NIFTY 50 data, run quantitative skill engines, save outputs, and return payload."""
     fetch_info = fetch_nifty50_data(period="2y")
 
-    # 1. Market regime via India Trading Skills regime.py
-    regime_args = ["status", "--csv", str(DATA_DIR / "NIFTY.csv")]
+    # 1. Market regime via regime.py
+    regime_args = ["status", "--csv", "data/NIFTY.csv"]
     if fetch_info["vix"] is not None:
         regime_args.extend(["--vix", str(fetch_info["vix"])])
     try:
@@ -1056,19 +1105,19 @@ def generate_report() -> dict:
         regime_data = {"regime": "confirmed", "warning": str(exc)}
     regime_label = detect_regime_label(regime_data)
 
-    # 2. Full RS table + scan via India Trading Skills momentum.py
+    # 2. Full RS table + regime-conditioned scan via momentum.py
     rs_data = run_skill_json(
         MOMENTUM_SCRIPT,
-        ["rs", "--csv-dir", str(NIFTY_DIR), "--benchmark-csv", str(DATA_DIR / "NIFTY.csv")],
+        ["rs", "--csv-dir", "data/nifty50", "--benchmark-csv", "data/NIFTY.csv"],
     )
     scan_data = run_skill_json(
         MOMENTUM_SCRIPT,
         [
             "scan",
             "--csv-dir",
-            str(NIFTY_DIR),
+            "data/nifty50",
             "--benchmark-csv",
-            str(DATA_DIR / "NIFTY.csv"),
+            "data/NIFTY.csv",
             "--regime",
             regime_label,
             "--top",
@@ -1077,6 +1126,7 @@ def generate_report() -> dict:
     )
 
     stocks_enriched = enrich_with_ta(rs_data.get("ratings", []))
+    watchlist_clean = _sanitize_watchlist(scan_data.get("watchlist", []))
 
     as_of_raw = rs_data.get("as_of") or datetime.now(IST).date().isoformat()
     as_of_str = str(as_of_raw)[:10]
@@ -1090,11 +1140,12 @@ def generate_report() -> dict:
         "regime_detail": regime_data,
         "bench_rating": rs_data.get("bench_rating"),
         "candidates": scan_data.get("candidates", 0),
-        "watchlist": scan_data.get("watchlist", []),
+        "watchlist": watchlist_clean,
         "rejected": scan_data.get("rejected", {}),
         "stocks": stocks_enriched,
     }
 
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     json_path = OUTPUT_DIR / "momentum_report.json"
     json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -1119,24 +1170,29 @@ def generate_report() -> dict:
         })
     pd.DataFrame(csv_rows).to_csv(OUTPUT_DIR / "nifty50_rs_table.csv", index=False)
 
-    dash_path = PROJECT_DIR / "dashboard.html"
-    dash_path.write_text(build_dashboard_html(payload), encoding="utf-8")
+    REPORT_HTML_PATH.write_text(build_report_html(payload), encoding="utf-8")
 
-    print(f"Done! Wrote:\n  - {json_path}\n  - {OUTPUT_DIR / 'nifty50_rs_table.csv'}\n  - {dash_path}")
+    print(f"Done! Wrote:\n  - {json_path}\n  - {OUTPUT_DIR / 'nifty50_rs_table.csv'}\n  - {REPORT_HTML_PATH}")
     return payload
 
 
 def main(open_browser: bool = True) -> int:
-    """Run NIFTY 50 data fetch, momentum scan, and dashboard generation."""
+    """Run NIFTY 50 data fetch, regime & factor scan, and Interactive Quantitative Report generation."""
     generate_report()
     if open_browser:
-        webbrowser.open((PROJECT_DIR / "dashboard.html").resolve().as_uri())
+        webbrowser.open(REPORT_HTML_PATH.resolve().as_uri())
     return 0
 
 
 def _cli() -> int:
-    parser = argparse.ArgumentParser(description="Run NIFTY 50 momentum scan and build dashboard.")
-    parser.add_argument("--no-open", action="store_true", help="Do not open dashboard.html in the browser.")
+    parser = argparse.ArgumentParser(
+        description="Run ArthaSignal NIFTY 50 regime & factor pipeline and build interactive report."
+    )
+    parser.add_argument(
+        "--no-open",
+        action="store_true",
+        help="Do not open output/arthasignal_report.html in the browser.",
+    )
     args = parser.parse_args()
     return main(open_browser=not args.no_open)
 

@@ -1,4 +1,4 @@
-name: NIFTY 50 Momentum Dashboard
+name: ArthaSignal Regime & Factor Engine
 
 on:
   push:
@@ -36,13 +36,16 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
 
-      - name: Run NIFTY 50 momentum scan
-        run: python run_momentum_scan.py --no-open
+      - name: Run deterministic unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Run ArthaSignal regime and factor pipeline
+        run: python run_pipeline.py --no-open
 
       - name: Prepare GitHub Pages site
         run: |
           mkdir -p _site
-          cp dashboard.html _site/index.html
+          cp output/arthasignal_report.html _site/index.html
           cp output/momentum_report.json _site/momentum_report.json
           cp output/nifty50_rs_table.csv _site/nifty50_rs_table.csv
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Streamlit Community Cloud & local live app for the NIFTY 50 Momentum Dashboard.
+"""ArthaSignal — Streamlit Community Cloud & local Live Signal Console.
 
 Matches the exact styling, typography, card spacing, Replay Scan Animation button,
-and full 50-stock screener of dashboard.html while running live yfinance refreshes.
+and full 50-stock screener of output/arthasignal_report.html while running live
+yfinance refreshes.
 """
 from __future__ import annotations
 
@@ -14,13 +15,13 @@ from pathlib import Path
 import streamlit as st
 import streamlit.components.v1 as components
 
-import run_momentum_scan
+import run_pipeline
 
 PROJECT_DIR = Path(__file__).resolve().parent
 _SCAN_LOCK = threading.Lock()
 
 st.set_page_config(
-    page_title="NIFTY 50 Momentum Dashboard",
+    page_title="ArthaSignal · Quantitative & Regime-Gated Equity Engine",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -90,7 +91,7 @@ st.markdown(
         background-color: #6366f1 !important;
         border-color: #6366f1 !important;
       }
-      /* Compact Data Refresh bar matching original Tailwind card */
+      /* Compact Data Refresh bar matching report header card */
       div[data-testid="stVerticalBlockBorderWrapper"]:has(.refresh-bar-anchor),
       div[data-testid="stVerticalBlock"]:has(.refresh-bar-anchor) {
         background: rgba(15, 23, 42, 0.8) !important;
@@ -137,13 +138,13 @@ st.markdown(
 def run_cached_scan() -> dict:
     """Thread-safe scan cached briefly so concurrent sessions share fresh results."""
     with _SCAN_LOCK:
-        return run_momentum_scan.generate_report()
+        return run_pipeline.generate_report()
 
 
 def get_initial_payload() -> dict:
     """Run an initial live scan on first visit."""
     if "payload" not in st.session_state:
-        with st.spinner("Fetching live NIFTY 50 momentum data via yfinance..."):
+        with st.spinner("Fetching live NIFTY 50 factor & regime data via yfinance..."):
             st.session_state["payload"] = run_cached_scan()
             st.session_state["last_scan_ts"] = time.time()
     if "replay_nonce" not in st.session_state:
@@ -152,7 +153,7 @@ def get_initial_payload() -> dict:
 
 
 def refresh_payload() -> dict:
-    """Force a fresh yfinance download + skills scan."""
+    """Force a fresh yfinance download + engine scan."""
     run_cached_scan.clear()
     data = run_cached_scan()
     st.session_state["payload"] = data
@@ -161,7 +162,7 @@ def refresh_payload() -> dict:
 
 
 def render_top_header(payload: dict) -> None:
-    """Render the top header matching dashboard.html fonts, sizes, and right-side actions."""
+    """Render the top header matching output/arthasignal_report.html fonts, sizes, and actions."""
     regime_label = str(payload.get("regime_label", "confirmed")).upper()
     vix = payload.get("india_vix")
     vix_text = f" · VIX {vix}" if vix is not None else ""
@@ -180,11 +181,11 @@ def render_top_header(payload: dict) -> None:
               <div style="display:flex; align-items:center; gap:0.6rem;">
                 <span class="pulse-dot"></span>
                 <span style="font-size:0.75rem; text-transform:uppercase; letter-spacing:0.1em; color:#34d399; font-weight:600;">
-                  NSE NIFTY 50 · MOMENTUM SCREENER
+                  NSE NIFTY 50 · QUANTITATIVE ENGINE
                 </span>
               </div>
               <div role="heading" aria-level="1" style="font-size:1.875rem; line-height:2.25rem; font-weight:700; letter-spacing:-0.025em; margin:0.25rem 0 0 0; padding:0; color:#f1f5f9;">
-                NIFTY 50 Momentum &amp; Relative Strength Dashboard
+                ArthaSignal — Agentic Quantitative &amp; Regime-Gated Equity Engine
               </div>
               <p style="font-size:0.875rem; line-height:1.25rem; color:#94a3b8; margin:0.25rem 0 0 0; padding:0;">
                 As of {payload.get('as_of', '—')} · Benchmark: NIFTY ({payload.get('bench_rating', '—')} RS) · Generated {payload.get('generated_at_ist', '—')}
@@ -211,7 +212,7 @@ def main() -> None:
 
     render_top_header(st.session_state["payload"])
 
-    # Compact single-row Data Refresh Bar matching original dashboard
+    # Compact single-row Data Refresh Bar aligned with serve_engine.py
     with st.container(border=True):
         st.markdown('<span class="refresh-bar-anchor"></span>', unsafe_allow_html=True)
         lbl_col, mode_col, ev_lbl, int_col, unit_col, status_col, btn_col = st.columns(
@@ -277,7 +278,7 @@ def main() -> None:
             refresh_payload()
             st.rerun()
 
-        html = run_momentum_scan.build_dashboard_html(
+        html = run_pipeline.build_report_html(
             st.session_state["payload"],
             live_server=False,
             embed_streamlit=True,
