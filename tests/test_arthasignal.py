@@ -249,6 +249,7 @@ class TestHygieneAndArtifacts(unittest.TestCase):
         self.assertIn("ArthaSignal — Agentic Quantitative &amp; Regime-Gated Engine", html)
         self.assertIn("Tool-grounded Agentic AI, regime-conditioned non-stationary time-series inference &amp; cross-sectional factor engine</p>", html)
         self.assertIn("· Last Scan:", html)
+        self.assertIn("Auto Live Scan", html)
         self.assertIn("h-8 inline-flex items-center", html)
         self.assertNotIn("TIER-1 DETERMINISTIC ENGINE", html)
 
@@ -269,12 +270,21 @@ class TestHygieneAndArtifacts(unittest.TestCase):
 
         for path in files_to_check:
             self.assertTrue(path.exists(), msg=f"Missing required project file: {path.name}")
-            self._assert_clean_text(path.read_text(encoding="utf-8"), path.name)
+            raw_text = path.read_text(encoding="utf-8")
+            if path.suffix == ".ipynb":
+                nb = json.loads(raw_text)
+                sources = "\n".join("".join(c.get("source", [])) for c in nb.get("cells", []))
+                meta = json.dumps(nb.get("metadata", {}), ensure_ascii=False)
+                self._assert_clean_text(f"{sources}\n{meta}", path.name)
+            else:
+                self._assert_clean_text(raw_text, path.name)
 
         streamlit_src = (PROJECT_DIR / "streamlit_app.py").read_text(encoding="utf-8")
         self.assertIn("ArthaSignal — Agentic Quantitative &amp; Regime-Gated Engine", streamlit_src)
         self.assertIn("Tool-grounded Agentic AI, regime-conditioned non-stationary time-series inference &amp; cross-sectional factor engine\n", streamlit_src)
         self.assertIn("· Last Scan:", streamlit_src)
+        self.assertIn("Auto Live Scan", streamlit_src)
+        self.assertIn("apply_interval_btn", streamlit_src)
         self.assertIn("height:2.15rem", streamlit_src)
         self.assertNotIn("TIER-1 DETERMINISTIC ENGINE", streamlit_src)
 

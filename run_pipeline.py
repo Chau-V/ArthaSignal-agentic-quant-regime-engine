@@ -1014,7 +1014,7 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
           ? "Checking latest cloud snapshot..."
           : "Fetching live yfinance quotes & rescanning...";
       }} else if (isAuto) {{
-        const prefix = IS_CLOUD_PAGES ? "Cloud auto-sync" : "Auto refresh";
+        const prefix = IS_CLOUD_PAGES ? "Cloud auto-sync" : "Auto Live Scan";
         refreshStatus.textContent = `${{prefix}} every ${{intervalLabel}} · Next in ${{fmtCountdown(countdown)}} · Last Scan: ${{DATA.generated_at_ist || "—"}}`;
       }} else {{
         const prefix = IS_CLOUD_PAGES ? "Cloud manual mode" : "Manual mode";

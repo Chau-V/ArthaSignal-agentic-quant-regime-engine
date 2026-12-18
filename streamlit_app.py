@@ -57,9 +57,11 @@ st.markdown(
       /* Kill hidden anchor element height & gaps */
       div[data-testid="stElementContainer"]:has(.refresh-bar-anchor),
       div[data-testid="stElementContainer"]:has(.replay-btn-anchor),
+      div[data-testid="stElementContainer"]:has(.apply-btn-anchor),
       div[data-testid="stElementContainer"]:has(.refresh-btn-anchor),
       .element-container:has(.refresh-bar-anchor),
       .element-container:has(.replay-btn-anchor),
+      .element-container:has(.apply-btn-anchor),
       .element-container:has(.refresh-btn-anchor) {
         display: none !important;
         margin: 0 !important;
@@ -125,6 +127,54 @@ st.markdown(
         gap: 0 !important;
         padding: 0 !important;
       }
+      div[data-testid="stHorizontalBlock"]:has(.refresh-btn-anchor) {
+        align-items: center !important;
+        gap: 0.55rem !important;
+      }
+      div[data-testid="stHorizontalBlock"]:has(.refresh-btn-anchor) > div[data-testid="stColumn"] {
+        display: flex !important;
+        align-items: center !important;
+      }
+      div[data-testid="stHorizontalBlock"]:has(.refresh-btn-anchor) div[data-testid="stElementContainer"],
+      div[data-testid="stHorizontalBlock"]:has(.refresh-btn-anchor) div[data-testid="stMarkdownContainer"],
+      div[data-testid="stHorizontalBlock"]:has(.refresh-btn-anchor) div[data-testid="stMarkdownContainer"] p,
+      div[data-testid="stHorizontalBlock"]:has(.refresh-btn-anchor) div[data-testid="stRadio"],
+      div[data-testid="stHorizontalBlock"]:has(.refresh-btn-anchor) div[data-testid="stNumberInput"],
+      div[data-testid="stHorizontalBlock"]:has(.refresh-btn-anchor) div[data-testid="stSelectbox"],
+      div[data-testid="stHorizontalBlock"]:has(.refresh-btn-anchor) div[data-testid="stButton"] {
+        margin: 0 !important;
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
+      }
+      div[data-testid="stHorizontalBlock"]:has(.refresh-btn-anchor) div[data-testid="stRadio"] > div {
+        min-height: 2.25rem !important;
+        display: flex !important;
+        align-items: center !important;
+      }
+      div[data-testid="stHorizontalBlock"]:has(.refresh-btn-anchor) div[data-testid="stNumberInput"] > div,
+      div[data-testid="stHorizontalBlock"]:has(.refresh-btn-anchor) div[data-testid="stSelectbox"] [data-baseweb="select"] > div {
+        min-height: 2.25rem !important;
+        height: 2.25rem !important;
+      }
+      /* Apply button (slate, matching serve_engine.py) */
+      div[data-testid="stColumn"]:has(.apply-btn-anchor) button {
+        background-color: #1e293b !important;
+        border: 1px solid #334155 !important;
+        color: #e2e8f0 !important;
+        font-size: 0.75rem !important;
+        font-weight: 500 !important;
+        border-radius: 0.5rem !important;
+        padding: 0 0.75rem !important;
+        height: 2.25rem !important;
+        min-height: 2.25rem !important;
+        line-height: 1 !important;
+        white-space: nowrap !important;
+      }
+      div[data-testid="stColumn"]:has(.apply-btn-anchor) button:hover {
+        background-color: #334155 !important;
+        border-color: #475569 !important;
+        color: #ffffff !important;
+      }
       /* Refresh Now button (emerald) */
       div[data-testid="stColumn"]:has(.refresh-btn-anchor) button {
         background-color: #059669 !important;
@@ -133,8 +183,10 @@ st.markdown(
         font-size: 0.75rem !important;
         font-weight: 600 !important;
         border-radius: 0.5rem !important;
-        padding: 0.45rem 0.9rem !important;
-        min-height: 2.1rem !important;
+        padding: 0 0.9rem !important;
+        height: 2.25rem !important;
+        min-height: 2.25rem !important;
+        line-height: 1 !important;
         white-space: nowrap !important;
       }
       div[data-testid="stColumn"]:has(.refresh-btn-anchor) button:hover {
@@ -250,21 +302,33 @@ def render_top_header(payload: dict) -> None:
         )
 
 
+def _compute_interval_seconds(val: int | float, unit: str) -> int:
+    """Convert UI interval value + unit into seconds (enforcing 15s floor)."""
+    raw = int(val)
+    return max(15, raw * 60) if unit == "minutes" else max(15, raw)
+
+
 def main() -> None:
     get_initial_payload()
+    if "applied_secs" not in st.session_state:
+        st.session_state["applied_secs"] = 900
+    if "refresh_mode_radio" not in st.session_state:
+        st.session_state["refresh_mode_radio"] = "Auto"
+    if st.session_state.pop("_pending_auto_mode", False):
+        st.session_state["refresh_mode_radio"] = "Auto"
 
     render_top_header(st.session_state["payload"])
 
     # Compact single-row Data Refresh Bar aligned with serve_engine.py
     with st.container(border=True):
         st.markdown('<span class="refresh-bar-anchor"></span>', unsafe_allow_html=True)
-        lbl_col, mode_col, ev_lbl, int_col, unit_col, status_col, btn_col = st.columns(
-            [0.85, 1.2, 0.38, 0.72, 1.05, 3.05, 1.03],
+        lbl_col, mode_col, ev_lbl, int_col, unit_col, apply_col, status_col, btn_col = st.columns(
+            [0.82, 1.12, 0.34, 0.56, 0.88, 0.58, 3.18, 0.96],
             vertical_alignment="center",
         )
         with lbl_col:
             st.markdown(
-                "<div style='font-size:0.75rem; font-weight:600; letter-spacing:0.05em; color:#94a3b8; text-transform:uppercase; white-space:nowrap;'>DATA REFRESH:</div>",
+                "<div style='height:2.25rem; display:flex; align-items:center; font-size:0.75rem; font-weight:600; letter-spacing:0.05em; color:#94a3b8; text-transform:uppercase; white-space:nowrap; line-height:1;'>DATA REFRESH:</div>",
                 unsafe_allow_html=True,
             )
         with mode_col:
@@ -272,11 +336,14 @@ def main() -> None:
                 "Mode",
                 ["Manual", "Auto"],
                 horizontal=True,
-                index=1,
+                key="refresh_mode_radio",
                 label_visibility="collapsed",
             )
         with ev_lbl:
-            st.markdown("<div style='font-size:0.75rem; color:#94a3b8;'>Every</div>", unsafe_allow_html=True)
+            st.markdown(
+                "<div style='height:2.25rem; display:flex; align-items:center; font-size:0.75rem; color:#94a3b8; line-height:1;'>Every</div>",
+                unsafe_allow_html=True,
+            )
         with int_col:
             interval_val = st.number_input(
                 "Interval",
@@ -284,6 +351,7 @@ def main() -> None:
                 max_value=1440,
                 value=15,
                 step=1,
+                key="interval_value_input",
                 label_visibility="collapsed",
             )
         with unit_col:
@@ -291,19 +359,26 @@ def main() -> None:
                 "Unit",
                 ["minutes", "seconds (min 15s)"],
                 index=0,
+                key="interval_unit_select",
                 label_visibility="collapsed",
             )
+        with apply_col:
+            st.markdown('<span class="apply-btn-anchor"></span>', unsafe_allow_html=True)
+            if st.button("Apply", key="apply_interval_btn", use_container_width=True):
+                st.session_state["applied_secs"] = _compute_interval_seconds(interval_val, interval_unit)
+                st.session_state["_pending_auto_mode"] = True
+                st.rerun()
 
-        secs = int(interval_val) * 60 if interval_unit == "minutes" else max(15, int(interval_val))
+        secs = int(st.session_state["applied_secs"])
         interval_label = f"{secs // 60}m" if secs % 60 == 0 and secs >= 60 else f"{secs}s"
         status_text = (
-            f"Auto live scan every {interval_label} · Last Scan: {st.session_state['payload'].get('generated_at_ist', '—')}"
+            f"Auto Live Scan every {interval_label} · Last Scan: {st.session_state['payload'].get('generated_at_ist', '—')}"
             if mode == "Auto"
             else f"Manual mode · Last Scan: {st.session_state['payload'].get('generated_at_ist', '—')}"
         )
         with status_col:
             st.markdown(
-                f"<div style='text-align:right; font-family:ui-monospace,monospace; font-size:0.74rem; color:#cbd5e1; white-space:nowrap;'>{status_text}</div>",
+                f"<div style='width:100%; max-width:100%; overflow:hidden; text-overflow:ellipsis; height:2.25rem; line-height:2.25rem; text-align:right; font-family:ui-monospace,monospace; font-size:0.72rem; color:#cbd5e1; white-space:nowrap;'>{status_text}</div>",
                 unsafe_allow_html=True,
             )
         with btn_col:
