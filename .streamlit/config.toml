@@ -1,3 +1,4 @@
+# ArthaSignal — Streamlit Live Signal Console theme (aligned with output/arthasignal_report.html)
 [theme]
 base = "dark"
 primaryColor = "#6366f1"

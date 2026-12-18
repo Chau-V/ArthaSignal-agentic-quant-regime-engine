@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""ArthaSignal — Quantitative Equity Pipeline & Interactive Report Builder.
+"""ArthaSignal — Tier-1 Deterministic Quantitative Pipeline & Report Builder.
 
-Fetches NSE market data via yfinance and orchestrates deterministic domain engines
-(`regime.py`, `momentum.py`, `ta.py`) located in `.agents/skills/`.
+Fetches NSE OHLCV market data via yfinance and orchestrates deterministic domain
+kernels (`regime.py`, `momentum.py`, `ta.py`) from the Tier-2 modular skill library
+(`.agents/skills/`) over structured `--json` contracts.
 """
 from __future__ import annotations
 
@@ -444,7 +445,7 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
       <div>
         <div class="flex items-center gap-2.5">
           <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 pulse-dot"></span>
-          <span class="text-xs uppercase tracking-widest text-emerald-400 font-semibold">NSE NIFTY 50 · QUANTITATIVE ENGINE</span>
+          <span class="text-xs uppercase tracking-widest text-emerald-400 font-semibold">TIER-1 DETERMINISTIC ENGINE · NSE NIFTY 50 TESTBED</span>
         </div>
         <h1 class="text-2xl sm:text-3xl font-bold tracking-tight mt-1">ArthaSignal — Agentic Quantitative &amp; Regime-Gated Equity Engine</h1>
         <p id="metaSubtitle" class="text-sm text-slate-400 mt-1"></p>
@@ -719,10 +720,10 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
 
     function runPipelineAnimation() {{
       const stages = [
-        {{ name: "1. Market Data", detail: `${{DATA.stocks.length}} NSE stocks + NIFTY via yfinance` }},
-        {{ name: "2. Market Regime", detail: `regime.py → ${{(DATA.regime_label || "confirmed").toUpperCase()}}` }},
-        {{ name: "3. Momentum Scan", detail: `momentum.py → RS, bursts & pivots` }},
-        {{ name: "4. TA & Report", detail: `ta.py RSI/DMAs + interactive report` }}
+        {{ name: "1. Time-Series Ingest", detail: `${{DATA.stocks.length}} equities + benchmark via yfinance` }},
+        {{ name: "2. Regime Inference", detail: `regime.py → ${{(DATA.regime_label || "confirmed").toUpperCase()}}` }},
+        {{ name: "3. Factor Gating", detail: `momentum.py → 40/20/20/20 RS & signals` }},
+        {{ name: "4. Feature Enrich", detail: `ta.py RSI(14)/DMAs + interactive report` }}
       ];
       const box = document.getElementById("pipelineSteps");
       const timer = document.getElementById("pipelineTimer");

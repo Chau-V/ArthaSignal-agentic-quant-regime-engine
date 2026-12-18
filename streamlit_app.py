@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """ArthaSignal — Streamlit Community Cloud & local Live Signal Console.
 
-Matches the exact styling, typography, card spacing, Replay Scan Animation button,
-and full 50-stock screener of output/arthasignal_report.html while running live
-yfinance refreshes.
+Maintains full visual and functional parity with output/arthasignal_report.html and
+serve_engine.py while running thread-safe live yfinance refreshes.
 """
 from __future__ import annotations
 
@@ -181,7 +180,7 @@ def render_top_header(payload: dict) -> None:
               <div style="display:flex; align-items:center; gap:0.6rem;">
                 <span class="pulse-dot"></span>
                 <span style="font-size:0.75rem; text-transform:uppercase; letter-spacing:0.1em; color:#34d399; font-weight:600;">
-                  NSE NIFTY 50 · QUANTITATIVE ENGINE
+                  TIER-1 DETERMINISTIC ENGINE · NSE NIFTY 50 TESTBED
                 </span>
               </div>
               <div role="heading" aria-level="1" style="font-size:1.875rem; line-height:2.25rem; font-weight:700; letter-spacing:-0.025em; margin:0.25rem 0 0 0; padding:0; color:#f1f5f9;">

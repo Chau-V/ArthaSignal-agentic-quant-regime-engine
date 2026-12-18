@@ -2,100 +2,127 @@
 
 *Built by Chau* · [Repository](https://github.com/Chau-V/ArthaSignal-agentic-quant-regime-engine) · [Live Interactive System (GitHub Pages)](https://chau-v.github.io/ArthaSignal-agentic-quant-regime-engine/)
 
-An automated, zero-hallucination quantitative equity intelligence and agentic screening engine for all 50 NSE NIFTY 50 constituents. Rather than letting an LLM compute returns or technical indicators in-context, the system decouples **agentic reasoning** from **deterministic Python quantitative engines** (`regime.py`, `momentum.py`, `ta.py`, and 35 modular `.agents/skills/`) communicating over structured `--json` contracts.
+An applied AI and quantitative inference engine investigating **tool-grounded agentic reasoning** and **regime-conditioned decisioning** on noisy, non-stationary financial time series (evaluated empirically on the 50-constituent NSE NIFTY 50 microstructure testbed). Rather than permitting an LLM to compute returns, indicators, or risk metrics in-context, ArthaSignal enforces strict separation between stochastic natural-language reasoning and **deterministic Python inference kernels** (`regime.py`, `momentum.py`, `ta.py`, `backtest.py`, and 35 modular `.agents/skills/`) communicating exclusively over structured `--json` contracts.
 
-## Core Design Principles
+## Research Questions & Problem Formulation
 
-* **Zero Numerical Hallucination (Agent-Tool Decoupling):** Quantitative calculations—cross-sectional factor rankings, moving averages, Wilder `RSI(14)`, regime risk scores, and backtests—are executed deterministically by Python domain engines (`regime.py`, `momentum.py`, `ta.py`, `backtest.py`) via structured `--json` contracts.
+* **RQ1 — Zero-Hallucination Agent-Tool Decoupling:** Can typed `--json` contracts across modular domain kernels eliminate arithmetic and time-series drift while preserving human-auditable rationales?
+* **RQ2 — Regime Conditioning as an Inductive Bias:** Does conditioning cross-sectional momentum qualification on a macro state-machine (`Confirmed`, `Pressure`, `Rally`, `Correction`) reduce tail drawdowns compared to unconditional rule execution?
+* **RQ3 — Explainability & Sample Efficiency:** On limited daily equity histories ($N \approx 500$ bars per asset), how do transparent, low-degree-of-freedom factor rankings and state-machine gates behave relative to transaction costs and drawdown risk?
 
-* **Explainable Multi-Factor Scoring vs. Black-Box ML:** Uses auditable recency-weighted cross-sectional factor weights (`40% / 20% / 20% / 20%` across 3M / 6M / 9M / 12M) and state-machine regime gating instead of opaque neural models, ensuring every ranked constituent carries a human-readable trigger rationale.
+## Two-Tier Hybrid Architecture
 
-* **Single Pipeline, Five Delivery Surfaces:** One core orchestrator (`run_pipeline.py`) drives a static Interactive Quantitative Report (`output/arthasignal_report.html`), an interactive Jupyter research notebook (`arthasignal_lab.ipynb`), a local Live Inference Server (`serve_engine.py`), a scheduled GitHub Pages deployment (`.github/workflows/deploy.yml`), and an interactive Streamlit Live Signal Console (`streamlit_app.py`).
+To maintain strict governance and reproducibility in production while enabling agentic workflows:
 
-## System Architecture
+1. **Tier 1 — Deterministic Inference & Feature Pipeline (`run_pipeline.py`):** Runs a reproducible, scheduled Python DAG (`yfinance` ingestion $\rightarrow$ `regime.py` $\rightarrow$ `momentum.py` $\rightarrow$ `ta.py`) with zero LLM latency or stochasticity across five synchronized delivery surfaces.
+2. **Tier 2 — Tool-Grounded Agentic Skill Layer (`.agents/skills/`):** Exposes 35 self-contained CLI modules (`SKILL.md` + `--json` schemas) and pre-trade governance gates (`trading-discipline`, `position-sizing`, `backtest-lab`) invoked on demand by reasoning agents for hypothesis validation, risk auditing, and offline ablation (`run_ablation.py`).
 
 ```mermaid
 flowchart LR
-    Ingest["Batch yfinance Ingestion (50 .NS + ^NSEI + ^INDIAVIX)"] --> Normalize["OHLCV & IST (+05:30) Normalization"]
-    Normalize --> Regime["regime.py (Macro State Machine & Risk Score)"]
-    Regime -->|"--regime gate"| Momentum["momentum.py (40/20/20/20 RS & Signal Scan)"]
+    Ingest["Batch Time-Series Ingestion (50 .NS + ^NSEI + ^INDIAVIX)"] --> Normalize["OHLCV & IST (+05:30) Normalization"]
+    Normalize --> Regime["Tier-1 Kernel: regime.py (Macro State Machine)"]
+    Regime -->|"--regime gate"| Momentum["Tier-1 Kernel: momentum.py (40/20/20/20 RS & Scan)"]
     Normalize --> Momentum
-    Momentum --> TA["ta.py (Wilder RSI-14, 50/200 DMA, Turnover)"]
+    Momentum --> TA["Tier-1 Kernel: ta.py (Wilder RSI-14, DMAs, Turnover)"]
     TA --> Orchestrator["run_pipeline.py (JSON + CSV + HTML Builder)"]
     Orchestrator --> S1["output/arthasignal_report.html (Static Report)"]
     Orchestrator --> S2["serve_engine.py (Live Inference Server :8765)"]
     Orchestrator --> S3["streamlit_app.py (Live Signal Console)"]
     Orchestrator --> S4["arthasignal_lab.ipynb (Jupyter Research Lab)"]
-    Orchestrator --> S5[".github/workflows/deploy.yml (GitHub Pages CI/CD)"]
+    Orchestrator --> S5[".github/workflows/deploy.yml (CI + GitHub Pages)"]
+    Normalize --> Ablation["run_ablation.py + backtest.py (Offline Ablation)"]
+    Skills[".agents/skills/ (35 Tier-2 --json Agent Tools)"] -.->|"Typed Contracts"| Regime
 ```
 
-## Data Science & Quantitative Pipeline
+## Mathematical Formulations & Quantitative Pipeline
 
 ### 1. Batch Time-Series Ingestion & Timezone Normalization
 
-* Threaded `yfinance` ingestion fetches **2 years (`period="2y"`)** of daily OHLCV history across all **50 NIFTY 50 `.NS` constituents**, the benchmark index **`^NSEI`**, and volatility index **`^INDIAVIX`**.
-
+* Threaded `yfinance` ingestion fetches **2 years (`period="2y"`)** of daily OHLCV bars (`auto_adjust=False`) across 50 equity series, benchmark index **`^NSEI`**, and volatility index **`^INDIAVIX`**.
 * Intraday **`1m` bars (`period="5d"`)** for `^NSEI` are timezone-normalized from UTC to **IST (`+05:30`)** and merged with `fast_info` quotes to capture session Open / High / Low timestamps and rolling **52-week High/Low** dates.
-
-* Raw DataFrames are flattened and normalized into standard `Date,Open,High,Low,Close,Volume` time-series CSVs prior to downstream feature computation.
 
 ### 2. Macro Market Regime State-Machine (`regime.py`)
 
-Evaluates macro market health before stock selection (`Confirmed`, `Pressure`, `Rally`, `Correction`) directly from index price/volume tape:
+Evaluates macro market stability prior to cross-sectional selection directly from index price/volume tape:
 
-* Tracks **25-session distribution-day clusters**, **correction / rally-attempt / follow-through-day state transitions**, **`50 / 200 DMA` trend alignment**, **52-week drawdown depth**, and **India VIX**.
-
-* Aggregates signals into a **0–100 composite risk score** with an exposure ceiling and position-sizing stance.
-
-### 3. Cross-Sectional Factor Ranking & Regime-Gated Scanning (`momentum.py`)
-
-* **Recency-Weighted Relative Strength (`1–99` Percentile Rank):** Evaluates cross-sectional momentum across `63` (3M), `126` (6M), `189` (9M), and `252` (12M) trading sessions, combined with 52-week high proximity and RS-line breakouts relative to `^NSEI`:
+* Tracks **25-session distribution-day clusters**, **correction / rally-attempt / follow-through-day state transitions**, **`50 / 200 DMA` alignment**, **52-week drawdown depth**, and **India VIX** into a **0–100 composite risk score**.
+* Maps the active regime state $s_t$ to a discrete position-admission ceiling $g(s_t)$ (`REGIME_GATES` in `momentum.py`):
 
 ```math
-\text{RS}_{\text{raw}} = 0.40 \cdot R_{3\text{M}} + 0.20 \cdot R_{6\text{M}} + 0.20 \cdot R_{9\text{M}} + 0.20 \cdot R_{12\text{M}}
+g(s_t) = \begin{cases} 0, & s_t = \text{Correction} \\ 1, & s_t = \text{Rally Attempt} \\ 2, & s_t = \text{Uptrend Under Pressure} \\ 5, & s_t = \text{Confirmed Uptrend} \end{cases}
 ```
 
-* **Regime-Conditioned Scanning (`scan`):** Ranks momentum bursts (`+4%+` out of a quiet base on rising volume), episodic pivots (`+5%+` opening gaps on `>= 3x` 50-day volume), and RS leaders conditioned on the active `--regime` state, incorporating India-specific microstructure checks (NSE `2 / 5 / 10 / 20%` circuit bands, upper-circuit locks, and ₹-crore liquidity floors).
+### 3. Cross-Sectional Factor Ranking & Signal Gating (`momentum.py`)
 
-### 4. Technical Feature Enrichment & Explainability (`ta.py` & `pandas`)
+* **Recency-Weighted Relative Strength (`1–99` Percentile Rank):** Aggregates cumulative returns over `63` (3M), `126` (6M), `189` (9M), and `252` (12M) trading sessions and maps each asset $i$ against peers $j \neq i$ via mid-rank percentile scaling:
 
-* Enriches every constituent with **Wilder `RSI(14)`**, **`50 / 200 DMA`** alignment flags, **20-day average turnover (`₹ Cr`)**, **60-day sparkline vectors**, and **NSE sector average RS aggregations**.
+```math
+\text{RS}_{\text{raw}, i} = 0.40 \cdot R_{3\text{M}, i} + 0.20 \cdot R_{6\text{M}, i} + 0.20 \cdot R_{9\text{M}, i} + 0.20 \cdot R_{12\text{M}, i}, \qquad \text{RS}_i = \operatorname{clip}\!\left(\operatorname{round}\!\left(1 + 98 \cdot \frac{|\{j : \text{RS}_{\text{raw}, j} < \text{RS}_{\text{raw}, i}\}| + 0.5\,|\{j : \text{RS}_{\text{raw}, j} = \text{RS}_{\text{raw}, i}\}|}{N - 1}\right), 1, 99\right)
+```
 
-* Outputs human-readable trigger rationales and structured exports (`output/momentum_report.json` and `output/nifty50_rs_table.csv`) ready for downstream research or backtesting.
+* **Regime-Conditioned Scanning (`scan`):** Ranks momentum bursts (`+4%+` out of a quiet base on rising volume), episodic pivots (`+5%+` opening gaps on `>= 3x` 50-day volume), and RS leaders near 52-week highs conditioned on `--regime`, applying microstructure penalties for NSE `2 / 5 / 10 / 20%` circuit bands, upper-circuit locks, and illiquidity.
+
+### 4. Technical Feature Enrichment (`ta.py` & `pandas`)
+
+Computes **50 / 200 DMA** trend flags, **20-day average turnover (`₹ Cr`)**, **60-day sparkline vectors**, and **Wilder `RSI(14)`** using Wilder's smoothed gain/loss recursion initialized at $t = 14$ with simple averages $\bar{g}_{14}, \bar{l}_{14}$:
+
+```math
+\bar{g}_t = \frac{13\,\bar{g}_{t-1} + g_t}{14}, \qquad \bar{l}_t = \frac{13\,\bar{l}_{t-1} + l_t}{14}, \qquad \text{RSI}_t = 100 - \frac{100}{1 + \bar{g}_t / \bar{l}_t}
+```
 
 ### 5. Modular Agentic Skill Library (`.agents/skills/` — 35 Skills)
 
-Includes 35 domain-specific Python skills covering **Market & Macro** (`market-regime`, `macro-regime`, `market-breadth`, `fii-dii-flows`, `sector-rotation`), **Factor & Pattern Engines** (`momentum-scanner`, `breakout-planner`, `exhaustion-reversal`, `rsi-divergence`, `fibonacci-trading`, `pair-trading`), **Validation & Risk** (`backtest-lab`, `position-sizing`, `risk-reward-ratio`, `stop-loss-strategies`, `trailing-stops`), and **India Market Microstructure** (`indian-market-structure`, `fno-options-analysis`, `fundamental-screening`, `trading-costs`, `broker-integration`).
+Encompasses 35 domain-specific deterministic Python modules across **Market & Macro** (`market-regime`, `macro-regime`, `market-breadth`, `fii-dii-flows`, `sector-rotation`), **Factor & Pattern Engines** (`momentum-scanner`, `breakout-planner`, `exhaustion-reversal`, `rsi-divergence`, `fibonacci-trading`, `pair-trading`), **Validation & Risk** (`backtest-lab`, `position-sizing`, `risk-reward-ratio`, `stop-loss-strategies`, `trailing-stops`), and **Market Microstructure & Governance** (`indian-market-structure`, `fno-options-analysis`, `fundamental-screening`, `trading-costs`, `trading-discipline`).
 
-## Applied AI Research Focus
+## Empirical Evaluation & Regime-Gating Ablation
 
-ArthaSignal explores **explainable, tool-grounded agentic workflows** for quantitative equity screening:
+To test **RQ2** empirically without look-ahead bias, [run_ablation.py](run_ablation.py) executes paired offline backtests via `.agents/skills/backtest-lab/scripts/backtest.py` across all 50 local constituent CSVs (`2024-12-18` to `2026-12-18`, `496` daily bars): signals are evaluated on bar close, filled at the **next bar open**, charged full Indian delivery frictions (Zerodha brokerage, STT, stamp duty, GST, `5 bps` slippage), and evaluated against a `6.5%` annualized risk-free rate.
 
-* **Deterministic Tool Contracts for Agents:** Evaluates how 35 modular Python skills (`.agents/skills/`) communicating via `--json` schemas prevent LLM arithmetic and time-series hallucination.
+| Strategy | Mode | Trades (Blocked) | Median CAGR | Median Max DD | Median Exposure | Median Win Rate | Median Sharpe |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `donchian-breakout` | Unconditional | 441 (0) | -2.25% | -20.28% | 35.5% | 31.7% | -0.57 |
+| `donchian-breakout` | Regime-Gated | 151 (989) | -0.32% | -9.59% | 11.4% | 33.3% | -0.84 |
+| `sma-cross` | Unconditional | 268 (0) | -2.32% | -22.20% | 38.8% | 33.3% | -0.60 |
+| `sma-cross` | Regime-Gated | 87 (181) | -1.25% | -10.24% | 9.8% | 50.0% | -1.01 |
+| `52w-high` | Unconditional | 68 (0) | -0.73% | -5.96% | 2.0% | 0.0% | -1.54 |
+| `52w-high` | Regime-Gated | 39 (89) | +0.00% | -3.59% | 0.9% | 0.0% | -1.77 |
+| `buy-and-hold` | Benchmark (n=50) | — | +6.72% | -26.96% | 100.0% | — | 0.14 |
 
-* **Regime-Conditioned Inference:** Investigates macro state-machine gating (`regime.py`) as an inductive bias to suppress false momentum breakouts during high-volatility or distribution regimes.
+**Key Empirical Findings:**
+* **Consistent Downside Compression:** Conditioning entries on `NIFTY > 200 DMA` blocked `989` (`donchian-breakout`), `181` (`sma-cross`), and `89` (`52w-high`) adverse-regime entries, **halving median maximum drawdown** (`-20.28%` $\rightarrow$ `-9.59%`; `-22.20%` $\rightarrow$ `-10.24%`) and improving median CAGR across all three strategy families.
+* **Negative/Null Benchmark Result:** Over this choppy 2-year window, naive single-asset trend rules net of Indian delivery costs underperformed passive `buy-and-hold` (`+6.72%` median CAGR, `-26.96%` median Max DD), and `52w-high` suffered from small-sample sparsity (`39–68` trades across 50 symbols due to the 252-bar lookback warm-up).
+* **Risk-Free Cash Drag in Sharpe:** Because `backtest.py` models **0% return on idle cash** while subtracting a `6.5%` risk-free rate, lowering exposure (`35.5%` $\rightarrow$ `11.4%`) shrinks portfolio volatility faster than excess return closes the `6.5%` hurdle, depressing Sharpe even when CAGR and drawdown strictly improve—highlighting why risk-free cash yield (e.g., liquid T-bills) should be modeled in low-exposure regime strategies.
 
-* **Explainability Over Black-Box Overfitting:** Contrasts auditable, recency-weighted multi-factor ranking (`40/20/20/20`) and explicit trigger rationales against opaque neural models on noisy daily equity series.
+## Methodological Limitations & Threats to Validity
 
-## Technical Specifications & Data Science Nuances
+1. **Survivorship & Universe Bias:** Evaluating current index constituents over historical windows introduces upward return bias; multi-year empirical claims require point-in-time constituent membership.
+2. **Price Adjustment Trade-Off (`auto_adjust=False`):** Retains split-adjusted nominal levels matching exchange/broker charts, but omits dividend yield in total-return comparisons.
+3. **State-Machine Hysteresis & Regime Lag:** Distribution-day clustering (25-session window) and 4-day follow-through confirmation inherently lag V-shaped reversals, trading early recovery upside for tail-risk compression.
+4. **Multiple-Hypothesis Variance:** Offering 35 modular analytical rules raises data-snooping risk unless paired with coarse parameter plateaus, walk-forward validation, and Monte Carlo resampling (`backtest.py`).
+
+## Technical Specifications & Engineering Governance
 
 | Dimension | Specification / Nuance | Why It Matters in Production |
 | :--- | :--- | :--- |
-| **Explainable Rules vs. Black-Box ML** | Transparent multi-factor weights (`40/20/20/20`) and state-machine regime logic instead of opaque neural models | Financial screening requires full auditability (exact reason why a stock ranked and triggered) and avoids overfitting daily equity samples |
-| **Regime-Gated Inference** | `scan` conditions signal qualification on `--regime` output from `regime.py` | Reduces false momentum breakouts during high-volatility or distribution-heavy markets |
-| **Concurrency & Caching** | `streamlit_app.py` uses `@st.cache_data(ttl=15)` + `threading.Lock()`; `serve_engine.py` serializes scans via `ThreadingHTTPServer` + `threading.Lock()` and hot-reloads JSON | Prevents concurrent `yfinance` rate-limit spikes under multi-user or auto-refresh traffic |
-| **Cross-Platform I/O Isolation** | Skill subprocesses enforce `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8` | Eliminates Windows `cp1252` encoding failures when scripts output Unicode glyphs (`₹`, `→`, `≥`) |
-| **Automated CI/CD & Testing** | `.github/workflows/deploy.yml` runs `unittest` (`tests/`) on `ubuntu-latest` (`Python 3.11`) and deploys every **15 minutes** during NSE hours (`09:15–15:45 IST`, Mon–Fri) to GitHub Pages | Guarantees deterministic factor/indicator regressions are caught before cloud snapshots update |
-| **Empirical Data Caveats** | Uses delayed public `yfinance` feeds, unadjusted raw OHLCV (`auto_adjust=False`), and current NIFTY 50 constituents | Built for swing/EOD screening rather than tick-level execution; multi-year backtests on current constituents should account for survivorship bias |
+| **Two-Tier Control Separation** | Deterministic Python pipeline (`run_pipeline.py`) separated from Tier-2 `--json` agent skills (`.agents/skills/`) | Guarantees reproducible scheduled snapshots while giving LLM agents verifiable numerical tools |
+| **Concurrency & Caching** | `streamlit_app.py` uses `@st.cache_data(ttl=15)` + `threading.Lock()`; `serve_engine.py` serializes scans via `ThreadingHTTPServer` + `threading.Lock()` | Prevents concurrent `yfinance` rate-limit spikes under multi-user or auto-refresh traffic |
+| **Cross-Platform I/O Isolation** | Skill subprocesses enforce `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8` | Eliminates Windows `cp1252` encoding failures on Unicode glyphs (`₹`, `→`, `≥`) |
+| **Automated CI/CD Quality Gates** | `.github/workflows/deploy.yml` runs `py_compile`, offline `unittest` (`tests/`), and scheduled builds every **15 minutes** during NSE hours (`09:15–15:45 IST`, Mon–Fri) | Blocks regressions in RS math, Wilder `RSI(14)`, regime gating, or path/artifact hygiene prior to deployment |
+| **Empirical Data Caveats** | Uses delayed public `yfinance` feeds, raw split-adjusted OHLCV (`auto_adjust=False`), and current index constituents | Built for swing/EOD research and screening rather than tick-level execution |
+
+## Verification & Reproducibility
+
+Every commit and scheduled build runs automated offline checks in `tests/test_arthasignal.py` verifying:
+* Exact `40/20/20/20` recency-weighted RS arithmetic and `[1, 99]` cross-sectional ranking.
+* Wilder `RSI(14)` smoothing recursion and edge cases (all-up `100.0`, flat `50.0`).
+* Regime state mapping and exposure ceiling gating (`correction=0`, `rally=1`, `pressure=2`, `confirmed=5`).
+* Offline ablation benchmark aggregation (`run_ablation.py`) and zero local-path or legacy-brand leakage across generated HTML/JSON artifacts.
 
 ## Tech Stack
 
-* **Core & Data Engineering:** Python, `pandas`, `yfinance`, `requests`
-
-* **Agentic & Quantitative Architecture:** Modular Agent Skills (`.agents/skills/` — 35 deterministic `--json` skills), `regime.py`, `momentum.py`, `ta.py`
-
-* **Visualization & Interfaces:** Tailwind CSS & JavaScript, `Streamlit`, Jupyter Notebook (`arthasignal_lab.ipynb`)
-
+* **Core & Data Engineering:** Python 3.11, `pandas`, `yfinance`, `requests`
+* **Agentic & Quantitative Architecture:** 35 modular `--json` skill engines (`.agents/skills/`), `regime.py`, `momentum.py`, `ta.py`, `backtest.py`
+* **Visualization & Serving Interfaces:** Tailwind CSS & JavaScript, `ThreadingHTTPServer`, `Streamlit`, Jupyter Notebook (`arthasignal_lab.ipynb`)
 * **Deployment & CI/CD:** GitHub Actions (`.github/workflows/deploy.yml`), GitHub Pages, Streamlit Community Cloud
 
 ## Project Structure
@@ -103,12 +130,14 @@ ArthaSignal explores **explainable, tool-grounded agentic workflows** for quanti
 ```text
 ArthaSignal-agentic-quant-regime-engine/
 ├── .agents/skills/              # 35 modular deterministic quant & market-analysis skills
-├── .github/workflows/deploy.yml # Scheduled NSE market-hours CI + GitHub Pages deploy
-├── tests/                       # Offline deterministic unit tests (RS, RSI, regime, hygiene)
-├── run_pipeline.py              # Core pipeline orchestrator & report/JSON/CSV builder
+├── .github/workflows/deploy.yml # Scheduled NSE market-hours CI (py_compile + unittest + Pages)
+├── .streamlit/config.toml       # Dark theme configuration aligned with report styling
+├── tests/                       # Offline deterministic unit tests (RS, RSI, regime, ablation, hygiene)
+├── run_pipeline.py              # Tier-1 deterministic pipeline & report/JSON/CSV builder
+├── run_ablation.py              # Reproducible offline regime-gating ablation benchmark
 ├── serve_engine.py              # Local Live Inference Server (ThreadingHTTPServer :8765)
 ├── streamlit_app.py             # Streamlit Community Cloud Live Signal Console entrypoint
-├── arthasignal_lab.ipynb        # Interactive Jupyter research notebook
+├── arthasignal_lab.ipynb        # Interactive Jupyter research & ablation notebook
 └── requirements.txt
 ```
 
@@ -120,34 +149,41 @@ cd ArthaSignal-agentic-quant-regime-engine
 pip install -r requirements.txt
 ```
 
-* **Run offline deterministic unit tests:**
+* **Run syntax check and offline deterministic unit tests:**
 
 ```bash
+python -m py_compile run_pipeline.py serve_engine.py streamlit_app.py run_ablation.py tests/test_arthasignal.py
 python -m unittest discover -s tests -v
 ```
 
-* **Run pipeline & open static Interactive Quantitative Report (`output/arthasignal_report.html`):**
+* **Run Tier-1 pipeline & open static Interactive Quantitative Report (`output/arthasignal_report.html`):**
 
 ```bash
 python run_pipeline.py
 ```
 
-* **Local Live Inference Server (`http://127.0.0.1:8765/` with Manual / Auto Refresh):**
+* **Run reproducible offline regime-gating ablation benchmark (after data download):**
+
+```bash
+python run_ablation.py
+```
+
+* **Start Local Live Inference Server (`http://127.0.0.1:8765/` with Manual / Auto Refresh):**
 
 ```bash
 python serve_engine.py
 ```
 
-* **Interactive Streamlit Live Signal Console (`http://localhost:8501/`):**
+* **Start Interactive Streamlit Live Signal Console (`http://localhost:8501/`):**
 
 ```bash
 streamlit run streamlit_app.py
 ```
 
-* **Interactive Jupyter Research Lab:**
+* **Open Interactive Jupyter Research Lab:**
 
 ```bash
 jupyter lab arthasignal_lab.ipynb
 ```
 
-*Delayed Market Data · Educational analysis only — not SEBI-registered investment advice.*
+*Delayed Market Data · Educational and research analysis only — not SEBI-registered investment advice.*

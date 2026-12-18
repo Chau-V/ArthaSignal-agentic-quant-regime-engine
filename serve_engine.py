@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""ArthaSignal Live Inference Server (port 8765).
+"""ArthaSignal — Tier-1 Live Inference Server (port 8765).
 
-Serves the Interactive Quantitative Report on http://127.0.0.1:8765 and exposes:
+Serves the Interactive Quantitative Report on http://127.0.0.1:8765 using stdlib
+ThreadingHTTPServer + threading.Lock() and exposes structured JSON contracts:
   - GET  /            -> Interactive Quantitative Report HTML
   - GET  /api/data    -> Latest cached momentum report JSON
-  - POST /api/refresh -> Re-fetches yfinance quotes, re-runs engines, returns updated JSON
+  - POST /api/refresh -> Re-fetches yfinance quotes, re-runs kernels, returns JSON
   - GET  /healthz     -> Health check endpoint
 """
 from __future__ import annotations

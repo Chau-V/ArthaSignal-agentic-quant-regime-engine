@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -14,6 +15,7 @@ SKILLS_DIR = PROJECT_DIR / ".agents" / "skills"
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
+import run_ablation  # noqa: E402
 import run_pipeline  # noqa: E402
 
 
@@ -238,13 +240,16 @@ class TestHygieneAndArtifacts(unittest.TestCase):
         html = run_pipeline.build_report_html(sample_payload)
         self._assert_clean_text(html, "build_report_html() output")
         self.assertIn("ArthaSignal", html)
+        self.assertIn("TIER-1 DETERMINISTIC ENGINE", html)
 
     def test_project_surfaces_hygiene(self) -> None:
         files_to_check = [
             PROJECT_DIR / "serve_engine.py",
             PROJECT_DIR / "streamlit_app.py",
+            PROJECT_DIR / "run_ablation.py",
             PROJECT_DIR / "arthasignal_lab.ipynb",
             PROJECT_DIR / ".github" / "workflows" / "deploy.yml",
+            PROJECT_DIR / ".streamlit" / "config.toml",
             PROJECT_DIR / ".gitignore",
         ]
         readme = PROJECT_DIR / "README.md"
@@ -254,6 +259,51 @@ class TestHygieneAndArtifacts(unittest.TestCase):
         for path in files_to_check:
             self.assertTrue(path.exists(), msg=f"Missing required project file: {path.name}")
             self._assert_clean_text(path.read_text(encoding="utf-8"), path.name)
+
+        streamlit_src = (PROJECT_DIR / "streamlit_app.py").read_text(encoding="utf-8")
+        self.assertIn("TIER-1 DETERMINISTIC ENGINE", streamlit_src)
+
+
+class TestAblationBenchmark(unittest.TestCase):
+    """Verify offline regime-gating ablation runner on synthetic daily bars."""
+
+    def test_evaluate_ablation_and_markdown_table(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            csv_dir = root / "universe"
+            csv_dir.mkdir()
+            bench_csv = root / "BENCH.csv"
+
+            # Build 260 synthetic trading days with alternating rally/pullback legs
+            base_dt = datetime(2025, 1, 1)
+            lines = ["Date,Open,High,Low,Close,Volume"]
+            bench_lines = ["Date,Open,High,Low,Close,Volume"]
+            px = 100.0
+            bpx = 1000.0
+            for idx in range(260):
+                dt_str = (base_dt + timedelta(days=idx)).strftime("%Y-%m-%d")
+                step = 1.003 if (idx % 40) < 25 else 0.996
+                px *= step
+                bpx *= 1.001 if idx < 180 else 0.998
+                lines.append(f"{dt_str},{px*0.998:.2f},{px*1.01:.2f},{px*0.99:.2f},{px:.2f},1000000")
+                bench_lines.append(f"{dt_str},{bpx*0.999:.2f},{bpx*1.005:.2f},{bpx*0.995:.2f},{bpx:.2f},5000000")
+
+            (csv_dir / "SYNTH.csv").write_text("\n".join(lines), encoding="utf-8")
+            bench_csv.write_text("\n".join(bench_lines), encoding="utf-8")
+
+            report = run_ablation.evaluate_ablation(
+                csv_dir=csv_dir,
+                regime_csv=bench_csv,
+                strategies=("donchian-breakout",),
+                regime_ma=50,
+            )
+            self.assertEqual(len(report["results"]), 2)
+            self.assertFalse(report["results"][0]["regime_gated"])
+            self.assertTrue(report["results"][1]["regime_gated"])
+            md = run_ablation.format_markdown_table(report)
+            self.assertIn("donchian-breakout", md)
+            self.assertIn("Regime-Gated", md)
+            self.assertIn("buy-and-hold", md)
 
 
 if __name__ == "__main__":
