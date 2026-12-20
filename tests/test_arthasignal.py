@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import asyncio
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -38,6 +39,7 @@ def _load_module(name: str, path: Path):
 
 ta = _load_module("arthasignal_test_ta", SKILLS_DIR / "technical-analysis" / "scripts" / "ta.py")
 momentum = _load_module("arthasignal_test_momentum", SKILLS_DIR / "momentum-scanner" / "scripts" / "momentum.py")
+regime_mod = _load_module("arthasignal_test_regime", SKILLS_DIR / "market-regime" / "scripts" / "regime.py")
 
 
 def _synthetic_bars(closes: list[float], start_date: datetime | None = None) -> list[dict]:
@@ -160,6 +162,75 @@ class TestRegimeGating(unittest.TestCase):
         with self.assertRaises(ValueError):
             momentum.regime_gate("unknown-regime")
 
+    def test_scan_enforces_regime_gate_strictly(self) -> None:
+        from types import SimpleNamespace
+        n = 260
+        leader_closes = [100.0 * (1.003 ** i) for i in range(n)]
+        runner_closes = [100.0 * (1.0025 ** i) for i in range(n)]
+        laggard_closes = [100.0 * (0.999 ** i) for i in range(n)]
+        bench_closes = [100.0 * (1.0005 ** i) for i in range(n)]
+        stocks = [
+            momentum.build_stock(_synthetic_bars(leader_closes), "LEAD1", source="data/nifty50/LEAD1.csv"),
+            momentum.build_stock(_synthetic_bars(runner_closes), "LEAD2", source="data/nifty50/LEAD2.csv"),
+            momentum.build_stock(_synthetic_bars(laggard_closes), "LAG", source="data/nifty50/LAG.csv"),
+        ]
+        bench = {"name": "NIFTY", "rows": _synthetic_bars(bench_closes)}
+        cfg = SimpleNamespace(
+            burst_days=5, pivot_days=10, rs_high_days=5, min_turnover_cr=0.0,
+            min_move_pct=4.0, min_close_pos=70.0, max_run_pct=6.0, max_base_pct=8.0,
+            min_base_days=3, max_range_ratio=1.0, min_delivery_pct=None,
+            min_gap_pct=5.0, min_vol_mult=3.0, catalysts={}, exclude_locked=False,
+            leader_rs=50, min_rs=0, top=10, benchmark_csv="data/NIFTY.csv", benchmark=None,
+        )
+        res_corr = momentum.scan(stocks, bench, cfg, gate=momentum.regime_gate("correction"))
+        self.assertTrue(res_corr["regime_enforced"])
+        self.assertEqual(res_corr["watchlist"], [])
+        self.assertGreaterEqual(res_corr["gated_out_count"], 1)
+        self.assertEqual(len(res_corr["advisory_preview"]), res_corr["gated_out_count"])
+
+        res_rally = momentum.scan(stocks, bench, cfg, gate=momentum.regime_gate("rally"))
+        self.assertLessEqual(len(res_rally["watchlist"]), 1)
+
+    def test_run_regime_safe_fails_closed(self) -> None:
+        with patch.object(run_pipeline, "run_skill_json", side_effect=RuntimeError("boom")):
+            out = run_pipeline._run_regime_safe(["status", "--csv", "data/NIFTY.csv"])
+        self.assertTrue(out["degraded"])
+        self.assertEqual(run_pipeline.detect_regime_label(out), "correction")
+        self.assertEqual(out["regime"]["max_new_positions"], 0)
+
+    def test_run_skill_json_handles_timeout(self) -> None:
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd=["x"], timeout=1)):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                run_pipeline.run_skill_json(Path("dummy.py"), ["status"], timeout_secs=1.0)
+
+
+class TestCausalIntegrityAndMAD(unittest.TestCase):
+    """Verify zero-look-ahead causal regime series and causal MAD Z-score calculations."""
+
+    def test_causal_regime_series_no_future_leakage(self) -> None:
+        base = [100.0 * (1.001 ** i) for i in range(120)]
+        bars_short = _synthetic_bars(base)
+        bars_long = _synthetic_bars(base + [50.0, 45.0, 40.0, 35.0, 30.0])  # future crash
+
+        s_short = regime_mod.causal_regime_series(bars_short, mode="price-only")
+        s_long = regime_mod.causal_regime_series(bars_long, mode="price-only")
+        for idx in range(len(bars_short)):
+            self.assertEqual(s_short[idx]["label"], s_long[idx]["label"])
+            self.assertEqual(s_short[idx]["score"], s_long[idx]["score"])
+            self.assertEqual(s_short[idx]["allow_long"], s_long[idx]["allow_long"])
+
+    def test_causal_mad_zscore_exact_and_shock_flags(self) -> None:
+        # Prior 20 obs have median 1.0 and MAD 1.0; latest obs is 10.0 (excluded from ref)
+        ref = [0.0] * 10 + [2.0] * 10
+        z = run_pipeline.causal_mad_zscore(ref + [10.0], window=20, min_obs=20)
+        expected = 0.6744897501960817 * (10.0 - 1.0) / 1.0
+        self.assertAlmostEqual(z, expected, places=6)
+        self.assertEqual(run_pipeline.classify_shock_flag(z, 0.5), "EXTREME")
+        self.assertEqual(run_pipeline.classify_shock_flag(2.8, 0.5), "ELEVATED")
+        self.assertEqual(run_pipeline.classify_shock_flag(0.4, 0.5), "NORMAL")
+        self.assertEqual(run_pipeline.causal_mad_zscore([5.0] * 25, window=20, min_obs=20), 0.0)
+        self.assertIsNone(run_pipeline.causal_mad_zscore([1.0] * 10, window=20, min_obs=20))
+
 
 class TestHygieneAndArtifacts(unittest.TestCase):
     """Verify zero legacy branding, no 'dashboard' terminology, and no local path leaks."""
@@ -254,6 +325,27 @@ class TestHygieneAndArtifacts(unittest.TestCase):
         self.assertIn("h-8 inline-flex items-center", html)
         self.assertNotIn("TIER-1 DETERMINISTIC ENGINE", html)
         self.assertNotIn("Trigger Cloud Scan", html)
+        self.assertIn("MAD Z", html)
+
+    def test_escape_script_json_blocks_script_breakout(self) -> None:
+        escaped = run_pipeline._escape_script_json('{"msg": "</script><script>alert(1)</script>"}')
+        self.assertNotIn("</script>", escaped.lower())
+        self.assertIn("<\\/script>", escaped)
+
+    def test_scrubbed_skill_markdown_hygiene(self) -> None:
+        skill_md_files = [
+            SKILLS_DIR / "broker-integration" / "SKILL.md",
+            SKILLS_DIR / "broker-integration" / "references" / "brokers.md",
+            SKILLS_DIR / "event-calendar" / "SKILL.md",
+            SKILLS_DIR / "india-market-analyst" / "SKILL.md",
+            SKILLS_DIR / "multi-timeframe-analysis" / "SKILL.md",
+            SKILLS_DIR / "technical-analysis" / "SKILL.md",
+            SKILLS_DIR / "thesis-tracker" / "SKILL.md",
+        ]
+        for path in skill_md_files:
+            low = path.read_text(encoding="utf-8").lower()
+            self.assertNotIn("dashboard", low, msg=f"'dashboard' found in {path}")
+            self.assertNotIn("claude", low, msg=f"'claude' found in {path}")
 
     def test_project_surfaces_hygiene(self) -> None:
         files_to_check = [
@@ -324,13 +416,36 @@ class TestAblationBenchmark(unittest.TestCase):
                 strategies=("donchian-breakout",),
                 regime_ma=50,
             )
-            self.assertEqual(len(report["results"]), 2)
-            self.assertFalse(report["results"][0]["regime_gated"])
-            self.assertTrue(report["results"][1]["regime_gated"])
+            self.assertEqual(len(report["results"]), 3)
+            self.assertEqual([r["mode"] for r in report["results"]], ["unconditional", "sma200", "regime_sm"])
+            self.assertEqual(len(report["paired_tests"]), 2)
+            self.assertTrue(all(r["suppressed_episodes"] <= r["blocked_entries"] for r in report["results"]))
+            self.assertIn("multiple_testing", report)
+            self.assertIn("cost_sensitivity", report)
             md = run_ablation.format_markdown_table(report)
             self.assertIn("donchian-breakout", md)
-            self.assertIn("Regime-Gated", md)
+            self.assertIn("Regime State-Machine (Causal)", md)
+            self.assertIn("200-DMA Gate", md)
             self.assertIn("buy-and-hold", md)
+
+    def test_bootstrap_ci_wilcoxon_and_episode_counting(self) -> None:
+        diffs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+        boot = run_ablation.paired_bootstrap_ci(diffs, n_boot=500, seed=7)
+        self.assertEqual(boot["n"], 8)
+        self.assertGreater(boot["ci_low"], 0.0)
+        self.assertLessEqual(boot["ci_low"], boot["median"])
+        self.assertGreaterEqual(boot["ci_high"], boot["median"])
+
+        wil = run_ablation.wilcoxon_signed_rank(diffs)
+        self.assertEqual(wil["improved"], 8)
+        self.assertEqual(wil["worsened"], 0)
+        self.assertLess(wil["p_value"], 0.05)
+
+        entry_long = [False, True, True, True, False, True, True, False]
+        regime_pairs = [(False, True)] * 8
+        bars, episodes = run_ablation.count_suppressed_episodes(entry_long, regime_pairs, [], 8)
+        self.assertEqual(bars, 5)
+        self.assertEqual(episodes, 2)
 
 
 class TestAsyncAndConcurrency(unittest.TestCase):
@@ -366,6 +481,10 @@ class TestAsyncAndConcurrency(unittest.TestCase):
         self.assertEqual(calls, 1)
         self.assertEqual(len(results), 5)
         self.assertTrue(all(r["as_of"] == "2026-12-18" for r in results))
+        # Cooldown window should reuse cached payload without running pipeline again
+        cooled = asyncio.run(serve_engine._refresh_single_flight(cooldown_secs=60.0))
+        self.assertEqual(calls, 1)
+        self.assertEqual(cooled["as_of"], "2026-12-18")
         serve_engine._reset_async_state()
 
     def test_serve_engine_asgi_healthz(self) -> None:

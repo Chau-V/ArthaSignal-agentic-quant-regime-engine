@@ -72,7 +72,7 @@ The stop limits the loss; the kill criteria end the *idea*. "Q2 deal wins below 
 stop. Written down before entry, they turn a later exit from a negotiation with hope into a lookup.
 A thesis without them cannot reach entry-ready.
 
-## How Claude uses it across sessions
+## How the agent uses it across sessions
 
 - **The store file is the memory.** At the start of a session where the user trades, run `due`
   (with a prices file if live quotes are available) and lead with kill hits, then reviews due.
@@ -116,7 +116,7 @@ common mistakes. Fewer than 30 closed theses: every number is provisional.
   (open trade); use `--closed-only` for `risk.py`, which has no open-trade concept.
 - `backtest-lab`: `hypothesis` prints a card (statement, evidence for and against, the backtest to run
   with `../backtest-lab/scripts/backtest.py`, pass marks set in advance, kill criteria, sample size).
-  Claude fills it in conversation; only a surviving idea is registered with `add`.
+  The agent fills it in conversation; only a surviving idea is registered with `add`.
 - `portfolio-review` checks the whole book, this skill why each position is in it; `position-sizing` sizes it.
 
 ## Output

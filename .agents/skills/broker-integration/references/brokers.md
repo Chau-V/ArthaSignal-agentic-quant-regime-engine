@@ -3,15 +3,15 @@
 Checked Oct 2026 against Zerodha's kite-mcp-server README and a 13 Oct 2026 roundup of broker MCP
 pages. Endpoints and capabilities change, so re-check the broker's docs when something fails.
 
-## Claude Code — user scope (all projects)
+## MCP CLI — user scope (all projects)
 
 ```bash
-claude mcp add --scope user --transport http groww https://mcp.groww.in/mcp
-claude mcp list            # verify
-# inside Claude Code: /mcp → select server → Authenticate (opens browser)
+<mcp-cli> mcp add --scope user --transport http groww https://mcp.groww.in/mcp
+<mcp-cli> mcp list            # verify
+# inside your MCP client: /mcp → select server → Authenticate (opens browser)
 ```
 
-## Claude Code — project `.mcp.json`
+## MCP CLI — project `.mcp.json`
 
 ```json
 {
@@ -25,7 +25,7 @@ claude mcp list            # verify
 }
 ```
 
-## Claude Desktop via mcp-remote (older clients)
+## Desktop MCP client via mcp-remote (older clients)
 
 ```json
 {

@@ -3,7 +3,7 @@ name: technical-analysis
 description: |
   Systematic chart reading for NSE/BSE stocks and indices: trend and moving-average alignment,
   swing structure, support/resistance clusters, unfilled gaps, volume and delivery %, an indicator
-  dashboard (RSI, MACD, Bollinger, ADX, Stochastic), ATR stops, circuit and gap-risk checks, and
+  summary (RSI, MACD, Bollinger, ADX, Stochastic), ATR stops, circuit and gap-risk checks, and
   probabilistic scenarios. Ships a zero-dependency engine (ta.py) that reads CSV, broker-MCP candles
   or fetches via yfinance, verified against the `ta` library.
 
@@ -76,7 +76,7 @@ delivery data, or the broker's "delivery %" field). A rising price with a rising
 buyers taking delivery. A rising price with a low delivery % (below about 30% in large caps) is
 intraday churn.
 
-## 5. Indicator dashboard
+## 5. Indicator summary
 
 The script grades each indicator bullish, bearish or neutral and counts them:
 
@@ -117,5 +117,5 @@ C — Range (xx%): ₹L–₹H for ~N sessions; breakout tell: [volume/delivery/
 ## Output
 
 Lead with the verdict and the data timestamp. Then trend, levels (nearest 2–3 each side with
-touches), dashboard counts, volume and delivery, divergences, ATR and stop options, India checks, and
+touches), indicator counts, volume and delivery, divergences, ATR and stop options, India checks, and
 scenarios. Hand off to `position-sizing` and `stop-loss-strategies` when the user wants a trade plan.

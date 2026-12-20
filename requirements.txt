@@ -1,6 +1,6 @@
-yfinance>=1.0
-pandas>=2.0
-requests>=2.31
-streamlit>=1.37
-starlette>=0.40
-uvicorn>=0.30
+yfinance>=1.0,<2.0
+pandas>=2.0,<3.0
+requests>=2.31,<3.0
+streamlit>=1.37,<2.0
+starlette>=0.40,<1.0
+uvicorn>=0.30,<1.0

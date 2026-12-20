@@ -1,7 +1,7 @@
 ---
 name: broker-integration
 description: |
-  Connect Claude to Indian brokers and use them safely: official MCP servers for Groww, Zerodha
+  Connect an MCP-capable agent to Indian brokers and use them safely: official MCP servers for Groww, Zerodha
   Kite, Dhan, Upstox, Fyers and Kotak Neo (endpoints, auth, read vs order capabilities as of Oct 2026),
   tool discovery and capability mapping, saving candles for the analysis scripts, a mandatory
   order-confirmation protocol, SEBI retail-algo/static-IP rules, and data fallbacks (yfinance, CSV).
@@ -27,14 +27,14 @@ description: |
 
 Capabilities change often. After connecting, list the actual tools and trust that list over this table.
 
-## Connect (Claude Code)
+## Connect (MCP CLI)
 
 ```bash
-claude mcp add --transport http groww https://mcp.groww.in/mcp
-claude mcp add --transport http kite  https://mcp.kite.trade/mcp
-claude mcp add --transport http dhan  https://mcp.dhan.co/mcp
-claude mcp add --transport http upstox https://mcp.upstox.com/mcp
-# then run /mcp inside Claude Code to complete the browser login (OAuth)
+<mcp-cli> mcp add --transport http groww https://mcp.groww.in/mcp
+<mcp-cli> mcp add --transport http kite  https://mcp.kite.trade/mcp
+<mcp-cli> mcp add --transport http dhan  https://mcp.dhan.co/mcp
+<mcp-cli> mcp add --transport http upstox https://mcp.upstox.com/mcp
+# then run /mcp inside your MCP client to complete the browser login (OAuth)
 ```
 
 Or commit a project `.mcp.json` (see `references/brokers.md` for more variants):
@@ -48,7 +48,7 @@ Or commit a project `.mcp.json` (see `references/brokers.md` for more variants):
 }
 ```
 
-In Claude Desktop or claude.ai, add the URL under Settings → Connectors → Add custom connector. Older
+In MCP desktop clients, add the URL under Settings → Connectors → Add custom connector. Older
 clients can bridge with `npx mcp-remote <url>`.
 
 ## Capability map (use whatever the connected server exposes)

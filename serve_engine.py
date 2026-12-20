@@ -15,6 +15,7 @@ import asyncio
 import json
 import socket
 import threading
+import time
 import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -30,10 +31,14 @@ import run_pipeline
 PROJECT_DIR = Path(__file__).resolve().parent
 REPORT_PATH = PROJECT_DIR / "output" / "momentum_report.json"
 NO_STORE_HEADERS = {"Cache-Control": "no-store"}
+REFRESH_COOLDOWN_SECS = 15.0
 
 _STATE_LOCK = threading.Lock()
 _LATEST_PAYLOAD: dict | None = None
 _LATEST_MTIME_NS: int | None = None
+_CACHED_HTML: str | None = None
+_CACHED_HTML_MTIME_NS: int | None = None
+_LAST_REFRESH_MONO: float = 0.0
 
 _FLIGHT_LOCK: asyncio.Lock | None = None
 _INFLIGHT_TASK: asyncio.Task[dict] | None = None
@@ -50,14 +55,15 @@ def _get_flight_lock() -> asyncio.Lock:
 
 def _reset_async_state() -> None:
     """Reset event-loop-bound state (used when starting a fresh loop or test suite)."""
-    global _FLIGHT_LOCK, _INFLIGHT_TASK
+    global _FLIGHT_LOCK, _INFLIGHT_TASK, _LAST_REFRESH_MONO
     _FLIGHT_LOCK = None
     _INFLIGHT_TASK = None
+    _LAST_REFRESH_MONO = 0.0
 
 
 def _load_or_build_initial(refresh_on_start: bool) -> dict:
     """Load cached momentum_report.json on startup or run a fresh scan if missing."""
-    global _LATEST_PAYLOAD, _LATEST_MTIME_NS
+    global _LATEST_PAYLOAD, _LATEST_MTIME_NS, _CACHED_HTML, _CACHED_HTML_MTIME_NS
     if not refresh_on_start and REPORT_PATH.exists():
         data = json.loads(REPORT_PATH.read_text(encoding="utf-8"))
         mtime = REPORT_PATH.stat().st_mtime_ns
@@ -67,6 +73,8 @@ def _load_or_build_initial(refresh_on_start: bool) -> dict:
     with _STATE_LOCK:
         _LATEST_PAYLOAD = data
         _LATEST_MTIME_NS = mtime
+        _CACHED_HTML = None
+        _CACHED_HTML_MTIME_NS = None
     return data
 
 
@@ -80,20 +88,42 @@ def _get_latest() -> dict:
     return _load_or_build_initial(refresh_on_start=False)
 
 
+def _get_latest_html() -> str:
+    """Return cached live-server HTML keyed by payload mtime to avoid re-rendering on every GET."""
+    global _CACHED_HTML, _CACHED_HTML_MTIME_NS
+    payload = _get_latest()
+    with _STATE_LOCK:
+        if _CACHED_HTML is not None and _CACHED_HTML_MTIME_NS == _LATEST_MTIME_NS:
+            return _CACHED_HTML
+    html_out = run_pipeline.build_report_html(payload, True, False)
+    with _STATE_LOCK:
+        _CACHED_HTML = html_out
+        _CACHED_HTML_MTIME_NS = _LATEST_MTIME_NS
+    return html_out
+
+
 def _run_refresh_blocking() -> dict:
     """Run synchronous pipeline in a worker thread and update in-memory cache."""
-    global _LATEST_PAYLOAD, _LATEST_MTIME_NS
+    global _LATEST_PAYLOAD, _LATEST_MTIME_NS, _CACHED_HTML, _CACHED_HTML_MTIME_NS, _LAST_REFRESH_MONO
     data = run_pipeline.generate_report()
     mtime = REPORT_PATH.stat().st_mtime_ns if REPORT_PATH.exists() else None
     with _STATE_LOCK:
         _LATEST_PAYLOAD = data
         _LATEST_MTIME_NS = mtime
+        _CACHED_HTML = None
+        _CACHED_HTML_MTIME_NS = None
+        _LAST_REFRESH_MONO = time.monotonic()
     return data
 
 
-async def _refresh_single_flight() -> dict:
+async def _refresh_single_flight(cooldown_secs: float = 0.0) -> dict:
     """Coalesce concurrent /api/refresh requests into a single in-flight pipeline execution."""
     global _INFLIGHT_TASK
+    if cooldown_secs > 0:
+        with _STATE_LOCK:
+            if _LATEST_PAYLOAD is not None and _LAST_REFRESH_MONO > 0 and (time.monotonic() - _LAST_REFRESH_MONO) < cooldown_secs:
+                return _LATEST_PAYLOAD
+
     lock = _get_flight_lock()
     async with lock:
         if _INFLIGHT_TASK is None or _INFLIGHT_TASK.done():
@@ -121,8 +151,7 @@ async def lifespan(_app: Starlette):
 
 
 async def home_page(_request: Request) -> HTMLResponse:
-    payload = await asyncio.to_thread(_get_latest)
-    html = await asyncio.to_thread(run_pipeline.build_report_html, payload, True, False)
+    html = await asyncio.to_thread(_get_latest_html)
     return HTMLResponse(html, headers=NO_STORE_HEADERS)
 
 
@@ -133,7 +162,7 @@ async def api_data(_request: Request) -> JSONResponse:
 
 async def api_refresh(_request: Request) -> JSONResponse:
     try:
-        data = await _refresh_single_flight()
+        data = await _refresh_single_flight(cooldown_secs=REFRESH_COOLDOWN_SECS)
         return JSONResponse({"ok": True, "data": data}, headers=NO_STORE_HEADERS)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500, headers=NO_STORE_HEADERS)

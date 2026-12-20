@@ -45,8 +45,9 @@ flowchart LR
 
 Evaluates macro market stability prior to cross-sectional selection directly from index price/volume tape:
 
-* Tracks **25-session distribution-day clusters**, **correction / rally-attempt / follow-through-day state transitions**, **50 / 200 DMA alignment**, **52-week drawdown depth**, and **India VIX** into a **0–100 composite risk score**.
-* Maps the active regime state $s_t$ to a discrete position-admission ceiling $g(s_t)$ (REGIME_GATES in momentum.py):
+* Tracks **25-session distribution-day clusters**, **correction / rally-attempt / follow-through-day state transitions** (`--causal-ftd` computes the trailing 250-bar volatility threshold strictly up to bar $t$ with zero look-ahead), **50 / 200 DMA alignment**, **52-week drawdown depth**, and **India VIX** into a **0–100 composite risk score**.
+* Fails **closed** to `correction` (`max_new_positions = 0`, `regime_degraded = true`) if the regime kernel errors or times out.
+* Maps the active regime state $s_t$ to an **enforced** position-admission ceiling $g(s_t)$ (`REGIME_GATES` in `momentum.py scan`, exposing filtered names separately under `advisory_preview` + `gated_out_count`):
 
 ```math
 g(s_t) = \begin{cases} 0, & s_t = \text{Correction} \\ 1, & s_t = \text{Rally Attempt} \\ 2, & s_t = \text{Uptrend Under Pressure} \\ 5, & s_t = \text{Confirmed Uptrend} \end{cases}
@@ -65,7 +66,7 @@ g(s_t) = \begin{cases} 0, & s_t = \text{Correction} \\ 1, & s_t = \text{Rally At
 
 * **Regime-Conditioned Scanning (scan):** Ranks momentum bursts (+4%+ out of a quiet base on rising volume), episodic pivots (+5%+ opening gaps on ≥ 3x 50-day volume), and RS leaders near 52-week highs conditioned on `--regime`, applying microstructure penalties for NSE 2 / 5 / 10 / 20% circuit bands, upper-circuit locks, and illiquidity.
 
-### 4. Technical Feature Enrichment (ta.py & pandas)
+### 4. Technical Feature Enrichment & Causal MAD Z-Score Shock Indicator (ta.py & run_pipeline.py)
 
 Computes **50 / 200 DMA** trend flags, **20-day average turnover (₹ Cr)**, **60-day sparkline vectors**, and **Wilder RSI(14)** using Wilder's smoothed gain/loss recursion initialized at $t = 14$ with simple 14-bar mean gain and loss ($\bar{g}$ and $\bar{l}$):
 
@@ -73,28 +74,68 @@ Computes **50 / 200 DMA** trend flags, **20-day average turnover (₹ Cr)**, **6
 \bar{g}_t = \frac{13\,\bar{g}_{t-1} + g_t}{14}, \qquad \bar{l}_t = \frac{13\,\bar{l}_{t-1} + l_t}{14}, \qquad \mathrm{RSI}_t = 100 - \frac{100}{1 + \bar{g}_t / \bar{l}_t}
 ```
 
+To flag tail shocks without being distorted by extreme outliers or future data, `run_pipeline.py` computes **strictly causal rolling MAD Z-scores** on daily return (%) and $\ln(1 + \mathrm{Volume})$ using only the 60 sessions strictly **preceding** bar $t$ (bar $t$ is excluded from median/MAD estimation):
+
+```math
+z_{\mathrm{MAD}, t} = \frac{0.6745 \cdot \left(x_t - \operatorname{median}(x_{t-60:t-1})\right)}{\operatorname{median}\!\left(\left|x_{t-60:t-1} - \operatorname{median}(x_{t-60:t-1})\right|\right)}
+```
+
+Each stock is tagged `EXTREME` ($\max(|z_{\mathrm{ret}}|, z_{\mathrm{vol}}^{+}) \ge 3.5$), `ELEVATED` ($\ge 2.5$), or `NORMAL`.
+
 ### 5. Modular Agentic Skill Library (35 Skills)
 
 Encompasses 35 domain-specific deterministic Python modules across **Market & Macro** (*market-regime, macro-regime, market-breadth, fii-dii-flows, sector-rotation*), **Factor & Pattern Engines** (*momentum-scanner, breakout-planner, exhaustion-reversal, rsi-divergence, fibonacci-trading, pair-trading*), **Validation & Risk** (*backtest-lab, position-sizing, risk-reward-ratio, stop-loss-strategies, trailing-stops*), and **Market Microstructure & Governance** (*indian-market-structure, fno-options-analysis, fundamental-screening, trading-costs, trading-discipline*).
 
-## Empirical Evaluation & Regime-Gating Ablation
+## Empirical Evaluation & 10-Year 3-Way Causal Ablation
 
-To test **RQ2** empirically without look-ahead bias, [run_ablation.py](run_ablation.py) executes paired offline backtests via [.agents/skills/backtest-lab/scripts/backtest.py](.agents/skills/backtest-lab/scripts/backtest.py) across all 50 local constituent CSVs (2024-12-18 to 2026-12-18, 496 daily bars): signals are evaluated on bar close, filled at the **next bar open**, charged full Indian delivery frictions (Zerodha brokerage, STT, stamp duty, GST, 5 bps slippage), and evaluated against a 6.5% annualized risk-free rate.
+To test **RQ2** empirically with zero look-ahead bias, [run_ablation.py](run_ablation.py) evaluates **three paired execution modes** using [.agents/skills/backtest-lab/scripts/backtest.py](.agents/skills/backtest-lab/scripts/backtest.py) across an isolated **10-year** constituent dataset (`2016-12-19` to `2026-12-18`, median **2,472** stock bars, range **822–2,472** due to newer listings; benchmark **2,467** bars in `volume` mode: 1,270 Confirmed, 475 Pressure, 563 Rally attempt, 130 Correction, 29 warmup). Signals are decided on bar close, filled at the **next bar open**, charged full Indian delivery frictions (Zerodha brokerage, STT, stamp duty, GST, 5 bps slippage), and evaluated against a 6.5% annualized risk-free rate.
 
-| Strategy | Mode | Trades (Blocked) | Median CAGR | Median Max DD | Median Exposure | Median Win Rate | Median Sharpe |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| donchian-breakout | Unconditional | 441 (0) | -2.25% | -20.28% | 35.5% | 31.7% | -0.57 |
-| donchian-breakout | Regime-Gated | 151 (989) | -0.32% | -9.59% | 11.4% | 33.3% | -0.84 |
-| sma-cross | Unconditional | 268 (0) | -2.32% | -22.20% | 38.8% | 33.3% | -0.60 |
-| sma-cross | Regime-Gated | 87 (181) | -1.25% | -10.24% | 9.8% | 50.0% | -1.01 |
-| 52w-high | Unconditional | 68 (0) | -0.73% | -5.96% | 2.0% | 0.0% | -1.54 |
-| 52w-high | Regime-Gated | 39 (89) | +0.00% | -3.59% | 0.9% | 0.0% | -1.77 |
-| buy-and-hold | Benchmark (n=50) | — | +6.72% | -26.96% | 100.0% | — | 0.14 |
+| Strategy | Mode | n | Trades | Suppressed Bars (Episodes) | Median CAGR | Median Max DD | Median Exposure | Median Win Rate | Sharpe (0% Cash) | Sharpe (6.5% Cash) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `donchian-breakout` | Unconditional | 50 | 2144 | — | +1.59% | -42.49% | 42.2% | 34.0% | -0.18 | 0.05 |
+| `donchian-breakout` | 200-DMA Gate | 50 | 1707 | 1774 (1260) | +1.13% | -38.40% | 32.4% | 33.3% | -0.27 | 0.00 |
+| `donchian-breakout` | Regime State-Machine (Causal) | 50 | 1832 | 1401 (987) | +0.75% | -37.95% | 34.8% | 33.3% | -0.25 | -0.02 |
+| `sma-cross` | Unconditional | 50 | 1287 | — | +5.65% | -39.44% | 52.2% | 38.2% | 0.07 | 0.24 |
+| `sma-cross` | 200-DMA Gate | 50 | 927 | 360 (360) | +2.78% | -37.75% | 34.8% | 34.9% | -0.13 | 0.13 |
+| `sma-cross` | Regime State-Machine (Causal) | 50 | 961 | 326 (326) | +2.14% | -39.20% | 36.0% | 36.8% | -0.16 | 0.06 |
+| `52w-high` | Unconditional | 50 | 617 | — | +0.88% | -32.36% | 17.9% | 33.3% | -0.42 | 0.04 |
+| `52w-high` | 200-DMA Gate | 50 | 571 | 186 (136) | +0.78% | -30.05% | 17.2% | 35.7% | -0.46 | 0.04 |
+| `52w-high` | Regime State-Machine (Causal) | 50 | 553 | 303 (216) | +0.84% | -27.85% | 16.0% | 36.4% | -0.46 | 0.04 |
+| `buy-and-hold` | Benchmark | 50 | — | — | +15.13% | -53.94% | 100.0% | — | 0.42 | 0.42 |
+
+### Paired Statistical Significance (Bootstrap 95% CI & Wilcoxon Signed-Rank Test)
+
+| Strategy | Mode vs. Unconditional | n | Median ΔMax DD (95% Boot CI) | Wilcoxon p (Improved) | Median ΔCAGR (95% Boot CI) | Wilcoxon p (Improved) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| `donchian-breakout` | 200-DMA Gate | 50 | +2.13 pp [+0.32, +5.30] | 0.0009 (34/50) | -1.04 pp [-1.48, +0.37] | 0.0893 (20/50) |
+| `donchian-breakout` | Regime State-Machine (Causal) | 50 | +1.87 pp [+0.36, +2.95] | 0.0079 (36/50) | -0.65 pp [-1.37, +0.39] | 0.0284 (21/50) |
+| `sma-cross` | 200-DMA Gate | 50 | +3.85 pp [+1.05, +5.14] | 0.0045 (34/50) | -2.16 pp [-3.09, -0.77] | 0.0000 (13/50) |
+| `sma-cross` | Regime State-Machine (Causal) | 50 | +2.27 pp [+0.00, +4.07] | 0.0441 (30/50) | -2.07 pp [-3.40, -0.60] | 0.0001 (17/50) |
+| `52w-high` | 200-DMA Gate | 50 | +0.00 pp [+0.00, +0.18] | 0.0086 (21/50) | +0.00 pp [-0.06, +0.01] | 0.9537 (18/50) |
+| `52w-high` | Regime State-Machine (Causal) | 50 | +1.77 pp [+0.02, +2.79] | 0.0013 (34/50) | -0.05 pp [-0.40, +0.33] | 0.5570 (21/50) |
+
+### Slippage / Cost Sensitivity (`donchian-breakout`, 10-Year Window)
+
+| Mode | 0 bps CAGR / Max DD | 5 bps CAGR / Max DD | 15 bps CAGR / Max DD | 25 bps CAGR / Max DD |
+| :--- | :---: | :---: | :---: | :---: |
+| Unconditional | +2.15% / -40.74% | +1.59% / -42.49% | +0.72% / -44.75% | -0.06% / -46.82% |
+| 200-DMA Gate | +1.49% / -37.46% | +1.13% / -38.40% | +0.50% / -39.97% | -0.27% / -40.70% |
+| Regime State-Machine (Causal) | +1.22% / -37.34% | +0.75% / -37.95% | -0.41% / -40.36% | -1.36% / -41.31% |
 
 **Key Empirical Findings:**
-* **Consistent Downside Compression:** Conditioning entries on NIFTY > 200 DMA blocked 989 (donchian-breakout), 181 (sma-cross), and 89 (52w-high) adverse-regime entries, **halving median maximum drawdown** (-20.28% → -9.59%; -22.20% → -10.24%) and improving median CAGR across all three strategy families.
-* **Negative/Null Benchmark Result:** Over this choppy 2-year window, naive single-asset trend rules net of Indian delivery costs underperformed passive buy-and-hold (+6.72% median CAGR, -26.96% median Max DD), and 52w-high suffered from small-sample sparsity (39–68 trades across 50 symbols due to the 252-bar lookback warm-up).
-* **Risk-Free Cash Drag in Sharpe:** Because backtest.py models **0% return on idle cash** while subtracting a 6.5% risk-free rate, lowering exposure (35.5% → 11.4%) shrinks portfolio volatility faster than excess return closes the 6.5% hurdle, depressing Sharpe even when CAGR and drawdown strictly improve—highlighting why risk-free cash yield (e.g., liquid T-bills) should be modeled in low-exposure regime strategies.
+* **Statistically Significant Drawdown Compression (All 6 Pairs, p < 0.05):** Both the 200-DMA baseline and the causal `regime.py` 4-state machine significantly compressed max drawdown vs. unconditional execution (Wilcoxon $p \le 0.0441$ across all 6 strategy–gate pairs; improved on 30–36/50 symbols for `donchian-breakout`, `sma-cross`, and `52w-high`+State-Machine).
+* **Breakout vs. Trend-Following Trade-Off:** On the sparse breakout rule (`52w-high`), the causal 4-state machine outperformed the naive 200-DMA baseline (-27.85% vs. -30.05% vs. -32.36% Max DD, $p = 0.0013$) with virtually no CAGR penalty (-0.05 pp, $p = 0.5570$). On slower trend-following (`sma-cross`), gating sacrificed ~2.1 pp CAGR ($p \le 0.0001$) due to lag during V-shaped recoveries (e.g., post-March 2020).
+* **Multiple-Testing & Cash-Yield Reality Check:** Crediting a 6.5% liquid T-bill proxy on flat days raises median Sharpe substantially (`donchian-breakout` -0.18 → +0.05; `sma-cross` +0.07 → +0.24; `52w-high` -0.42 → +0.04). Even so, none of the naive single-asset technical rules cleared the **9-variant multiple-testing luck hurdle (Sharpe = 0.48)** or beat passive buy-and-hold (+15.13% CAGR, -53.94% Max DD) over India's secular 10-year bull market.
+* **Why Episodes ≠ Bars:** Counting consecutive suppressed signal bars as **distinct episodes** separates true blocked entry opportunities (e.g., 987 episodes vs. 1,401 raw suppressed bars for `donchian-breakout` + State-Machine).
+
+## Proposed Part-Time PhD Research Roadmap
+
+ArthaSignal establishes a verified deterministic baseline; planned graduate-level extensions intentionally kept **out of the current rule-based engine** until supported by proper covariates and out-of-sample evaluation include:
+
+1. **Probabilistic Latent-State Regime Models:** Benchmark the rule-based state machine (`regime.py`) against **Hidden Markov Models (HMM)** and **Bayesian Online Changepoint Detection** to quantify lag vs. false-alarm Pareto frontiers.
+2. **Causal Discovery & Confounder Attribution:** Integrate external macro covariates (US 10Y yields, Brent crude, USD/INR, FII/DII flows) to separate true causal regime drivers from spurious equity-tape correlation.
+3. **Expanding-Window Unsupervised Anomaly Detection:** Extend the current deterministic **causal MAD Z-score** shock indicator with walk-forward **Isolation Forest** ensembles calibrated against volatility-spike and drawdown-onset targets.
+4. **Point-in-Time Constituent Universe:** Eliminate survivorship bias by integrating historical NIFTY 50 rebalancing logs alongside corporate-action total-return series.
 
 ## Methodological Limitations & Threats to Validity
 
@@ -108,19 +149,20 @@ To test **RQ2** empirically without look-ahead bias, [run_ablation.py](run_ablat
 | Dimension | Specification / Nuance | Why It Matters in Production |
 | :--- | :--- | :--- |
 | **Two-Tier Control Separation** | Deterministic Python pipeline ([run_pipeline.py](run_pipeline.py)) separated from Tier-2 `--json` agent skills ([.agents/skills/](.agents/skills/)) | Guarantees reproducible scheduled snapshots while giving LLM agents verifiable numerical tools |
-| **Concurrency, Async & Caching** | [serve_engine.py](serve_engine.py) uses Starlette + Uvicorn async ASGI with `asyncio.shield` single-flight coalescing; [streamlit_app.py](streamlit_app.py) uses `@st.cache_data(ttl=180)` + `Future` single-flight coalescing; [run_pipeline.py](run_pipeline.py) parallelizes TA enrichment and uses atomic `os.replace` writes | Eliminates duplicate yfinance scans under simultaneous refresh clicks and guarantees zero partial-file reads |
+| **Concurrency, Async & Caching** | [serve_engine.py](serve_engine.py) uses Starlette + Uvicorn async ASGI with `asyncio.shield` single-flight coalescing, HTML caching by `mtime`, and refresh cooldown; [streamlit_app.py](streamlit_app.py) uses `@st.cache_data(ttl=180)` + `Future` single-flight coalescing; [run_pipeline.py](run_pipeline.py) enforces fail-closed regime fallback, subprocess timeouts, parallel TA/MAD enrichment, and atomic `os.replace` writes | Eliminates duplicate yfinance scans, prevents hung-subprocess deadlocks, and keeps EOD vs. intraday snapshots strictly separated |
 | **Cross-Platform I/O Isolation** | Skill subprocesses enforce `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8` | Eliminates Windows cp1252 encoding failures on Unicode glyphs (₹, →, ≥) |
 | **Automated CI/CD Quality Gates** | [.github/workflows/deploy.yml](.github/workflows/deploy.yml) runs `py_compile`, offline `unittest` ([tests/](tests/)), and scheduled builds every **15 minutes** during NSE hours (09:15–15:45 IST, Mon–Fri) | Blocks regressions in RS math, Wilder RSI(14), regime gating, or path/artifact hygiene prior to deployment |
 | **Empirical Data Caveats** | Uses delayed public yfinance feeds, raw split-adjusted OHLCV (`auto_adjust=False`), and current index constituents | Built for swing/EOD research and screening rather than tick-level execution |
 
 ## Verification & Reproducibility
 
-Every commit and scheduled build runs automated offline checks in [tests/test_arthasignal.py](tests/test_arthasignal.py) verifying:
+Every commit and scheduled build runs **22 automated offline tests** in [tests/test_arthasignal.py](tests/test_arthasignal.py) verifying:
 * Exact 40/20/20/20 recency-weighted RS arithmetic and [1, 99] cross-sectional ranking.
 * Wilder RSI(14) smoothing recursion and edge cases (all-up 100.0, flat 50.0).
-* Regime state mapping and exposure ceiling gating (correction=0, rally=1, pressure=2, confirmed=5).
-* Offline ablation benchmark aggregation ([run_ablation.py](run_ablation.py)) and zero local-path or legacy-brand leakage across generated HTML/JSON artifacts.
-* Async ASGI `/healthz` routing, single-flight refresh coalescing across concurrent `serve_engine.py` and `streamlit_app.py` callers, and atomic temp-file writes.
+* Strict regime gating enforcement (`correction` → empty `watchlist` + `advisory_preview` + `gated_out_count`), fail-closed `_run_regime_safe()`, and subprocess timeout handling.
+* Zero-look-ahead causal `regime.py` state-machine invariance under future crash injection, plus exact causal MAD Z-score and shock classification (`NORMAL` / `ELEVATED` / `EXTREME`).
+* 3-way ablation benchmark aggregation, paired bootstrap 95% CI, Wilcoxon signed-rank test, and distinct suppressed-episode counting.
+* Script-tag breakout escaping (`</script>`), artifact/surface hygiene across project files and `.agents/skills/*.md` docs, async ASGI `/healthz`, single-flight refresh coalescing + cooldown, and atomic temp-file writes.
 
 ## Tech Stack
 
@@ -166,10 +208,10 @@ python -m unittest discover -s tests -v
 python run_pipeline.py
 ```
 
-* **Run reproducible offline regime-gating ablation benchmark (after data download):**
+* **Run reproducible 3-way causal ablation benchmark (use `--download 10y` once for isolated 10-year history):**
 
 ```bash
-python run_ablation.py
+python run_ablation.py --download 10y --out-json output/ablation_summary.json
 ```
 
 * **Start Local Live Inference Server (`http://127.0.0.1:8765/` with Manual / Auto Refresh):**

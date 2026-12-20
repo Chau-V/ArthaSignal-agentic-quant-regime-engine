@@ -72,7 +72,7 @@ the specialised skill directly when the question is narrow (see the routing tabl
 | Valuation | NIFTY P/E percentile, yield gap, market cap to GDP, froth score | `market-valuation` (`valuation.py`) |
 | Calendar | RBI, FOMC, CPI, expiries, holidays, results windows before the trade | `event-calendar` (`events.py window`) |
 | Structure | Weekly bias → daily setup → 75-min/15-min entry | `multi-timeframe-analysis` (`ta.py mtf`) |
-| Technicals | Trend, levels, indicator dashboard, scenarios | `technical-analysis` (`ta.py summary`) |
+| Technicals | Trend, levels, indicator summary, scenarios | `technical-analysis` (`ta.py summary`) |
 | Momentum | Regular/hidden RSI divergences | `rsi-divergence` (`ta.py divergence`) |
 | Levels | Retracement entries, extension targets | `fibonacci-trading` (`ta.py fib`) |
 | Screen | Fundamental screens on a Screener.in export | `stock-screener` (`screen.py run`) |
@@ -158,7 +158,7 @@ NIFTY [trend], sector index [trend], India VIX [value], events: [results/ex-date
 Qty, avg price, unrealised P&L, holding period (STCG/LTCG status)
 
 ## Technical setup
-Weekly bias → daily setup; key levels; indicator dashboard (bull/bear count); divergences; Fib zone
+Weekly bias → daily setup; key levels; indicator summary (bull/bear count); divergences; Fib zone
 
 ## Scenarios
 A (bullish, xx%): trigger → target → invalidation

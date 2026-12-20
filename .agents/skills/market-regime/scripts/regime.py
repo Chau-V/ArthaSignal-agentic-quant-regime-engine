@@ -245,8 +245,12 @@ def distribution_days(rows: list, mode: str = "volume", dd_pct: float = 0.2, win
 # Correction -> rally attempt -> follow-through state machine
 # ---------------------------------------------------------------------------
 def follow_through(rows: list, mode: str = "volume", ftd_pct: float = 1.2, min_day: int = 4,
-                   correction_pct: float = 5.0, ignore: set | None = None) -> dict:
-    """Walk the series once. States: uptrend, correction, rally_attempt, follow_through."""
+                   correction_pct: float = 5.0, ignore: set | None = None,
+                   causal_ftd: bool = False) -> dict:
+    """Walk the series once. States: uptrend, correction, rally_attempt, follow_through.
+
+    When causal_ftd=True, each bar's FTD threshold uses only bars up to index i (zero look-ahead).
+    """
     ignore = ignore or set()
     c = [r["close"] for r in rows]
     lo = [r["low"] for r in rows]
@@ -254,8 +258,11 @@ def follow_through(rows: list, mode: str = "volume", ftd_pct: float = 1.2, min_d
     thin = thin_sessions(rows) if mode == "volume" else set()
     state, peak_i, low_i, day1_i, ftd_i = "uptrend", 0, None, None, None
     events = []
+    bar_ftd_pct = ftd_pct
     for i in range(1, len(rows)):
         chg = (c[i] / c[i - 1] - 1) * 100
+        if causal_ftd:
+            bar_ftd_pct = auto_ftd_pct(rows[:i + 1])
         if state == "follow_through":
             if c[i] < lo[low_i]:
                 events.append({"date": ds(i), "event": "follow-through failed",
@@ -292,7 +299,7 @@ def follow_through(rows: list, mode: str = "volume", ftd_pct: float = 1.2, min_d
             state, low_i = "correction", i
             continue
         day = i - day1_i + 1
-        if day < min_day or chg < ftd_pct or rows[i]["date"].date() in ignore:
+        if day < min_day or chg < bar_ftd_pct or rows[i]["date"].date() in ignore:
             continue
         if mode == "price-only":
             ok, how = close_position(rows[i]) >= 0.5, "volume not checked (price-only)"
@@ -304,7 +311,8 @@ def follow_through(rows: list, mode: str = "volume", ftd_pct: float = 1.2, min_d
             events.append({"date": ds(i), "event": "follow-through day",
                            "detail": f"day {day}, +{chg:.2f}% {how}"})
     t = len(rows) - 1
-    cur = {"state": state, "ftd_pct": ftd_pct, "min_day": min_day, "correction_pct": correction_pct,
+    cur_ftd_pct = bar_ftd_pct if causal_ftd else ftd_pct
+    cur = {"state": state, "ftd_pct": cur_ftd_pct, "min_day": min_day, "correction_pct": correction_pct,
            "cycle_peak": round(c[peak_i], 2), "cycle_peak_date": ds(peak_i),
            "correction_trigger": round(c[peak_i] * (1 - correction_pct / 100), 2)}
     if low_i is not None and state != "uptrend":
@@ -313,7 +321,7 @@ def follow_through(rows: list, mode: str = "volume", ftd_pct: float = 1.2, min_d
         day = t - day1_i + 1
         cur.update(rally_day=day, day1_date=ds(day1_i),
                    sessions_until_window=max(0, min_day - day - 1),
-                   ftd_close_needed=round(c[t] * (1 + ftd_pct / 100), 2))
+                   ftd_close_needed=round(c[t] * (1 + cur_ftd_pct / 100), 2))
     if state == "follow_through":
         cur.update(ftd_date=ds(ftd_i), ftd_close=round(c[ftd_i], 2), sessions_since_ftd=t - ftd_i)
     return {"current": cur, "events": events}
@@ -475,12 +483,137 @@ def what_changes(reg: dict, dist: dict, trend: dict, ftd: dict) -> list:
 # ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
+def causal_regime_series(rows: list, mode: str = "volume", dd_pct: float = DEFAULTS["dd_pct"],
+                         window: int = DEFAULTS["dd_window"], clear_pct: float = DEFAULTS["dd_clear_pct"],
+                         price_only_pct: float = DEFAULTS["price_only_dd_pct"],
+                         correction_pct: float = DEFAULTS["correction_pct"],
+                         min_day: int = DEFAULTS["ftd_min_day"], min_warmup: int = 30) -> list[dict]:
+    """Compute strictly causal bar-by-bar regime labels/scores using only rows[:i+1]."""
+    n = len(rows)
+    if n == 0:
+        return []
+    c = [r["close"] for r in rows]
+    lo = [r["low"] for r in rows]
+    hi = [r["high"] for r in rows]
+    s50 = ta.sma(c, 50)
+    s200 = ta.sma(c, 200)
+    thin = thin_sessions(rows) if mode == "volume" else set()
+
+    # Precompute causal distribution-day flags (bar i depends only on bars <= i)
+    is_dd = [False] * n
+    for i in range(1, n):
+        chg = (c[i] / c[i - 1] - 1) * 100
+        if mode == "price-only":
+            if chg <= -price_only_pct and close_position(rows[i]) <= 0.5:
+                is_dd[i] = True
+        else:
+            up = vol_up(rows, i, thin)
+            if chg <= -dd_pct and up is True:
+                is_dd[i] = True
+
+    # Walk follow-through state machine once causally (expanding/rolling auto_ftd_pct <= i)
+    state, peak_i, low_i, day1_i, ftd_i = "uptrend", 0, None, None, None
+    out: list[dict] = []
+    # Track active distribution days as (idx, clear_level)
+    active_dds: list[tuple[int, float]] = []
+
+    for i in range(n):
+        if i >= 1:
+            chg = (c[i] / c[i - 1] - 1) * 100
+            # Clear prior DDs if close[i] >= clear_level, expire older than window
+            active_dds = [(idx, lvl) for idx, lvl in active_dds if (i - idx) < window and c[i] < lvl]
+            if is_dd[i]:
+                active_dds.append((i, c[i] * (1 + clear_pct / 100)))
+
+            bar_ftd_pct = auto_ftd_pct(rows[:i + 1])
+            if state == "follow_through":
+                if c[i] < lo[low_i]:
+                    state, low_i = "correction", i
+                elif i - ftd_i > DEFAULTS["ftd_watch_sessions"]:
+                    state = "uptrend"
+            if state in ("uptrend", "follow_through"):
+                if c[i] > c[peak_i]:
+                    peak_i = i
+                if c[i] <= c[peak_i] * (1 - correction_pct / 100):
+                    state, low_i = "correction", i
+            elif c[i] > c[peak_i]:
+                state, peak_i = "uptrend", i
+            elif state == "correction":
+                if lo[i] < lo[low_i]:
+                    low_i = i
+                if chg > 0:
+                    state, day1_i = "rally_attempt", i
+            else:  # rally_attempt
+                if lo[i] < lo[low_i]:
+                    state, low_i = "correction", i
+                else:
+                    day = i - day1_i + 1
+                    if day >= min_day and chg >= bar_ftd_pct:
+                        if mode == "price-only":
+                            ok = close_position(rows[i]) >= 0.5
+                        else:
+                            ok = vol_up(rows, i, thin) is True
+                        if ok:
+                            state, ftd_i, peak_i = "follow_through", i, i
+
+        if i + 1 < min_warmup:
+            out.append({
+                "date": rows[i]["date"].date().isoformat(),
+                "label": "warmup",
+                "score": None,
+                "max_new_positions": 0,
+                "exposure_ceiling_pct": 0,
+                "allow_long": False,
+            })
+            continue
+
+        counts = {
+            "d5": sum(1 for idx, _ in active_dds if (i - idx) < 5),
+            "d15": sum(1 for idx, _ in active_dds if (i - idx) < 15),
+            f"d{window}": len(active_dds),
+        }
+        yr = min(i + 1, 252)
+        hi_52w = max(hi[i + 1 - yr:i + 1])
+        dd_pct_val = (c[i] / hi_52w - 1) * 100
+        vs_50 = ((c[i] / s50[i] - 1) * 100) if s50[i] is not None else None
+        vs_200 = ((c[i] / s200[i] - 1) * 100) if s200[i] is not None else None
+        slope = None
+        if s50[i] is not None and i >= 10 and s50[i - 10] is not None:
+            slope = "rising" if s50[i] > s50[i - 10] else "falling"
+        golden = None if (s50[i] is None or s200[i] is None) else (s50[i] > s200[i])
+        trend_d = {
+            "vs_sma50_pct": vs_50,
+            "vs_sma200_pct": vs_200,
+            "sma50_slope": slope,
+            "golden_alignment": golden,
+            "drawdown_pct": dd_pct_val,
+        }
+        ftd_cur = {"state": state}
+        if state == "follow_through" and ftd_i is not None:
+            ftd_cur["sessions_since_ftd"] = i - ftd_i
+        dist_d = {"counts": counts, "window": window}
+        ftd_d = {"current": ftd_cur}
+        sc = risk_score(dist_d, trend_d, ftd_d, vix=None)
+        reg = regime(dist_d, trend_d, ftd_d, sc["score"], vix=None)
+        # Allow new longs only in Confirmed uptrend or Uptrend under pressure (max_new >= 2)
+        out.append({
+            "date": rows[i]["date"].date().isoformat(),
+            "label": reg["label"],
+            "score": sc["score"],
+            "max_new_positions": reg["max_new_positions"],
+            "exposure_ceiling_pct": reg["exposure_ceiling_pct"],
+            "allow_long": reg["label"] in ("Confirmed uptrend", "Uptrend under pressure"),
+        })
+    return out
+
+
 def analyse(rows: list, name: str, mode: str = "volume", volume_source: str = "own series",
             notes: list | None = None, vix: float | None = None, ftd_pct: float | None = None,
             dd_pct: float = DEFAULTS["dd_pct"], window: int = DEFAULTS["dd_window"],
             clear_pct: float = DEFAULTS["dd_clear_pct"], price_only_pct: float = DEFAULTS["price_only_dd_pct"],
             correction_pct: float = DEFAULTS["correction_pct"], min_day: int = DEFAULTS["ftd_min_day"],
-            stalling: bool = False, ignore: set | None = None, expiry_weekday: int = 1) -> dict:
+            stalling: bool = False, ignore: set | None = None, expiry_weekday: int = 1,
+            causal_ftd: bool = False) -> dict:
     if len(rows) < 30:
         raise ValueError(f"only {len(rows)} sessions; need at least 30 (250+ for the 52-week and 200 DMA read)")
     notes = list(notes or [])
@@ -488,7 +621,8 @@ def analyse(rows: list, name: str, mode: str = "volume", volume_source: str = "o
     ftd_pct = auto_ftd_pct(rows) if auto else ftd_pct
     dist = distribution_days(rows, mode, dd_pct, window, clear_pct, price_only_pct, stalling, ignore,
                              expiry_weekday)
-    ftd = follow_through(rows, mode, ftd_pct, min_day, correction_pct, ignore)
+    ftd = follow_through(rows, mode, ftd_pct, min_day, correction_pct, ignore,
+                         causal_ftd=causal_ftd and auto)
     trend = trend_context(rows)
     sc = risk_score(dist, trend, ftd, vix)
     reg = regime(dist, trend, ftd, sc["score"], vix)
@@ -506,7 +640,8 @@ def analyse(rows: list, name: str, mode: str = "volume", volume_source: str = "o
     return {"name": name, "as_of": rows[-1]["date"].date().isoformat(), "sessions": len(rows),
             "volume_mode": mode, "volume_source": volume_source,
             "params": {"dd_pct": dd_pct if mode == "volume" else price_only_pct, "dd_window": window,
-                       "dd_clear_pct": clear_pct, "ftd_pct": ftd_pct, "ftd_pct_auto": auto,
+                       "dd_clear_pct": clear_pct, "ftd_pct": ftd["current"]["ftd_pct"], "ftd_pct_auto": auto,
+                       "causal_ftd": bool(causal_ftd and auto),
                        "ftd_min_day": min_day, "correction_pct": correction_pct, "stalling": stalling},
             "regime": reg, "risk": sc, "distribution": dist, "follow_through": ftd, "trend": trend,
             "vix": vix, "what_would_change": what_changes(reg, dist, trend, ftd), "notes": notes}
@@ -627,6 +762,8 @@ def main(argv=None) -> int:
                    help="close this %% above a DD's close removes it (5)")
     r.add_argument("--price-only-dd-pct", type=float, default=DEFAULTS["price_only_dd_pct"])
     r.add_argument("--ftd-pct", type=float, help="follow-through gain %% (default: auto, 1.5x daily sigma, 1-2%%)")
+    r.add_argument("--causal-ftd", action="store_true",
+                   help="compute auto FTD threshold causally at each bar (zero look-ahead)")
     r.add_argument("--ftd-min-day", type=int, default=DEFAULTS["ftd_min_day"])
     r.add_argument("--correction-pct", type=float, default=DEFAULTS["correction_pct"])
     r.add_argument("--stalling", action="store_true", help="also count stalling days (half weight)")
@@ -691,7 +828,8 @@ def main(argv=None) -> int:
         else:
             wd = WEEKDAYS["thu"] if any(x in name.upper() for x in ("SENSEX", "BANKEX", "BSESN")) else WEEKDAYS["tue"]
         res = analyse(rows, name, mode, source, notes, a.vix, a.ftd_pct, a.dd_pct, a.dd_window, a.dd_clear_pct,
-                      a.price_only_dd_pct, a.correction_pct, a.ftd_min_day, a.stalling, ignore, wd)
+                      a.price_only_dd_pct, a.correction_pct, a.ftd_min_day, a.stalling, ignore, wd,
+                      causal_ftd=a.causal_ftd)
     except (ValueError, OSError, KeyError, json.JSONDecodeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

@@ -37,7 +37,7 @@ python3 ../technical-analysis/scripts/ta.py mtf --csv nifty.csv --json
 
 The script builds weekly and monthly bars from daily data, using ISO weeks for Monday–Friday
 sessions. The current week is partial until Friday's close. For each timeframe it gives structure,
-the indicator dashboard and a bias. It then scores a long and a short setup. For screen 3, fetch
+the indicator summary and a bias. It then scores a long and a short setup. For screen 3, fetch
 intraday candles from the broker MCP, or with `ta.py summary --symbol X --interval 15m --period 1mo`.
 
 ## Screen 1 — weekly bias

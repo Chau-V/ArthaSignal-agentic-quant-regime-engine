@@ -12,6 +12,7 @@ import importlib.util
 import json
 import math
 import os
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,48 @@ TA_SCRIPT = SKILLS_DIR / "technical-analysis" / "scripts" / "ta.py"
 _PIPELINE_LOCK = threading.Lock()
 _TA_MOD_LOCK = threading.Lock()
 _TA_MODULE = None
+_MAD_NORMAL_CONSISTENCY = 0.6744897501960817  # Phi^-1(0.75) for Gaussian-scaled MAD z-scores
+
+
+def causal_mad_zscore(values: list[float], window: int = 60, min_obs: int = 20) -> float | None:
+    """Compute strictly causal MAD z-score of values[-1] vs. prior values[-1-window:-1].
+
+    Excludes the current observation from median/MAD estimation (zero look-ahead).
+    Returns 0.0 when MAD is zero and current value equals median; None if undefined.
+    """
+    clean = [float(v) for v in values if v is not None and math.isfinite(float(v))]
+    if len(clean) < min_obs + 1:
+        return None
+    curr = clean[-1]
+    ref = clean[-(window + 1):-1]
+    med = statistics.median(ref)
+    mad = statistics.median(abs(x - med) for x in ref)
+    if mad <= 1e-12:
+        return 0.0 if abs(curr - med) <= 1e-12 else None
+    return _MAD_NORMAL_CONSISTENCY * (curr - med) / mad
+
+
+def classify_shock_flag(ret_mad_z: float | None, vol_mad_z: float | None) -> str | None:
+    """Classify latest bar shock intensity from causal return & log-volume MAD z-scores."""
+    if ret_mad_z is None and vol_mad_z is None:
+        return None
+    r_abs = abs(ret_mad_z) if ret_mad_z is not None else 0.0
+    v_pos = vol_mad_z if (vol_mad_z is not None and vol_mad_z > 0) else 0.0
+    peak = max(r_abs, v_pos)
+    if peak >= 3.5:
+        return "EXTREME"
+    if peak >= 2.5:
+        return "ELEVATED"
+    return "NORMAL"
+
+
+def _is_nse_intraday_partial_bar(session_date: str, now_ist: datetime | None = None) -> bool:
+    """True when session_date is today (IST) on a weekday during live NSE market hours."""
+    now = now_ist or datetime.now(IST)
+    if now.weekday() >= 5 or session_date != now.strftime("%Y-%m-%d"):
+        return False
+    mins = now.hour * 60 + now.minute
+    return (9 * 60 + 15) <= mins < (15 * 60 + 35)
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -198,31 +241,38 @@ def fetch_nifty50_data(period: str = "2y") -> dict:
     nifty_ok = _save_ohlcv_csv(nifty_df, DATA_DIR / "NIFTY.csv")
 
     nifty_index = None
+    nifty_as_of = None
     if nifty_ok:
         try:
             ncsv = pd.read_csv(DATA_DIR / "NIFTY.csv")
             last_row = ncsv.iloc[-1]
             prev_row = ncsv.iloc[-2] if len(ncsv) >= 2 else last_row
             prev_close = float(prev_row["Close"])
-            open_px = float(last_row["Open"])
-            high_px = float(last_row["High"])
-            low_px = float(last_row["Low"])
-            curr_px = float(last_row["Close"])
+            eod_open = float(last_row["Open"])
+            eod_high = float(last_row["High"])
+            eod_low = float(last_row["Low"])
+            eod_close = float(last_row["Close"])
             session_date = str(last_row["Date"])
-            quote_time_ist = f"{session_date}"
+            nifty_as_of = session_date
+
+            # Keep primary OHLC aligned with data/NIFTY.csv used by regime.py & momentum.py
+            live_open, live_high, live_low, live_px = eod_open, eod_high, eod_low, eod_close
+            quote_time_ist = f"{session_date} EOD"
             open_time_ist = session_date
             high_time_ist = session_date
             low_time_ist = session_date
+            has_intraday_override = False
             try:
                 fi = yf.Ticker("^NSEI").fast_info
                 if fi.get("lastPrice"):
-                    curr_px = float(fi["lastPrice"])
+                    live_px = float(fi["lastPrice"])
+                    has_intraday_override = has_intraday_override or (abs(live_px - eod_close) > 0.05)
                 if fi.get("open"):
-                    open_px = float(fi["open"])
+                    live_open = float(fi["open"])
                 if fi.get("dayHigh"):
-                    high_px = float(fi["dayHigh"])
+                    live_high = float(fi["dayHigh"])
                 if fi.get("dayLow"):
-                    low_px = float(fi["dayLow"])
+                    live_low = float(fi["dayLow"])
             except Exception:
                 pass
             try:
@@ -243,17 +293,18 @@ def fetch_nifty50_data(period: str = "2y") -> dict:
                         lo_ts = today_intra["Low"].idxmin()
                         hi_1m = float(today_intra.loc[hi_ts, "High"])
                         lo_1m = float(today_intra.loc[lo_ts, "Low"])
-                        if hi_1m >= high_px:
-                            high_px = hi_1m
+                        if hi_1m >= live_high:
+                            live_high = hi_1m
                         high_time_ist = hi_ts.strftime("%H:%M IST")
-                        if lo_1m <= low_px:
-                            low_px = lo_1m
+                        if lo_1m <= live_low:
+                            live_low = lo_1m
                         low_time_ist = lo_ts.strftime("%H:%M IST")
-                        if float(today_intra["Close"].iloc[-1]) > 0 and curr_px == float(last_row["Close"]):
-                            curr_px = float(today_intra["Close"].iloc[-1])
+                        if float(today_intra["Close"].iloc[-1]) > 0 and live_px == eod_close:
+                            live_px = float(today_intra["Close"].iloc[-1])
+                            has_intraday_override = has_intraday_override or (abs(live_px - eod_close) > 0.05)
             except Exception:
                 pass
-            chg = curr_px - prev_close
+            chg = eod_close - prev_close
             chg_pct = (chg / prev_close * 100.0) if prev_close else 0.0
             cutoff_52w = (pd.to_datetime(session_date) - pd.Timedelta(days=365)).strftime("%Y-%m-%d")
             w52 = ncsv[ncsv["Date"].astype(str) >= cutoff_52w]
@@ -265,30 +316,39 @@ def fetch_nifty50_data(period: str = "2y") -> dict:
             high_52w_date = str(w52.loc[hi_52_idx, "Date"])
             low_52w = float(w52.loc[lo_52_idx, "Low"])
             low_52w_date = str(w52.loc[lo_52_idx, "Date"])
-            if high_px > high_52w:
-                high_52w = high_px
-                high_52w_date = session_date
-            if low_px < low_52w:
-                low_52w = low_px
-                low_52w_date = session_date
+            intraday_snapshot = None
+            if has_intraday_override or abs(live_open - eod_open) > 0.05 or abs(live_high - eod_high) > 0.05 or abs(live_low - eod_low) > 0.05:
+                live_chg = live_px - prev_close
+                live_chg_pct = (live_chg / prev_close * 100.0) if prev_close else 0.0
+                intraday_snapshot = {
+                    "quote_time_ist": quote_time_ist,
+                    "open": round(live_open, 2),
+                    "high": round(live_high, 2),
+                    "low": round(live_low, 2),
+                    "current": round(live_px, 2),
+                    "change": round(live_chg, 2),
+                    "change_pct": round(live_chg_pct, 2),
+                    "source": "yfinance fast_info + 1m",
+                }
             nifty_index = {
                 "session_date": session_date,
-                "quote_time_ist": quote_time_ist,
+                "quote_time_ist": f"{session_date} EOD",
                 "open_time_ist": open_time_ist,
                 "high_time_ist": high_time_ist,
                 "low_time_ist": low_time_ist,
                 "prev_close_date": str(prev_row["Date"]),
                 "prev_close": round(prev_close, 2),
-                "open": round(open_px, 2),
-                "high": round(high_px, 2),
-                "low": round(low_px, 2),
+                "open": round(eod_open, 2),
+                "high": round(eod_high, 2),
+                "low": round(eod_low, 2),
                 "high_52w": round(high_52w, 2),
                 "high_52w_date": high_52w_date,
                 "low_52w": round(low_52w, 2),
                 "low_52w_date": low_52w_date,
-                "current": round(curr_px, 2),
+                "current": round(eod_close, 2),
                 "change": round(chg, 2),
                 "change_pct": round(chg_pct, 2),
+                "intraday_snapshot": intraday_snapshot,
             }
         except Exception:
             nifty_index = None
@@ -305,23 +365,34 @@ def fetch_nifty50_data(period: str = "2y") -> dict:
         vix_close = None
 
     print(f"Saved {len(saved)}/{len(symbols)} stock CSVs (failed: {failed}). NIFTY benchmark: {nifty_ok}, India VIX: {vix_close}")
-    return {"saved": saved, "failed": failed, "nifty_ok": nifty_ok, "nifty_index": nifty_index, "vix": vix_close}
+    return {
+        "saved": saved,
+        "failed": failed,
+        "nifty_ok": nifty_ok,
+        "nifty_as_of": nifty_as_of,
+        "nifty_index": nifty_index,
+        "vix": vix_close,
+    }
 
 
-def run_skill_json(script: Path, args: list[str]) -> dict:
-    """Execute a modular quantitative skill script with UTF-8 I/O and parse its JSON output."""
+def run_skill_json(script: Path, args: list[str], timeout_secs: float = 60.0) -> dict:
+    """Execute a modular quantitative skill script with UTF-8 I/O and timeout protection."""
     cmd = [sys.executable, str(script), *args, "--json"]
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
-    proc = subprocess.run(
-        cmd,
-        cwd=str(PROJECT_DIR),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(PROJECT_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=timeout_secs,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{script.name} timed out after {timeout_secs:g}s") from exc
     if proc.returncode != 0:
         raise RuntimeError(f"{script.name} failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}")
     return json.loads(proc.stdout)
@@ -376,6 +447,9 @@ def _enrich_single_row(row: dict, ta_mod) -> dict:
     above_sma200 = None
     last_close = None
     day_chg_pct = None
+    ret_mad_z = None
+    vol_mad_z = None
+    shock_flag = None
     turnover_cr = row.get("liquidity", {}).get("avg_turnover_cr")
 
     if csv_path.exists():
@@ -387,15 +461,29 @@ def _enrich_single_row(row: dict, ta_mod) -> dict:
             day_chg_pct = round(((last_close - prev_close) / prev_close) * 100, 2) if prev_close else None
             spark = [round(float(x), 2) for x in closes.tail(60).tolist()]
 
-            # SMA 50, SMA 200 & 20-day avg traded value (₹ crore)
+            # Causal MAD Z-score on daily returns (excludes latest bar from median/MAD)
+            daily_rets = (closes.pct_change() * 100.0).dropna().tolist()
+            rz = causal_mad_zscore(daily_rets, window=60, min_obs=20)
+            if rz is not None and math.isfinite(rz):
+                ret_mad_z = round(float(rz), 2)
+
+            # SMA 50, SMA 200, 20-day avg traded value (₹ crore), & causal log-volume MAD Z-score
             if len(closes) >= 50:
                 above_sma50 = bool(closes.iloc[-1] > closes.tail(50).mean())
             if len(closes) >= 200:
                 above_sma200 = bool(closes.iloc[-1] > closes.tail(200).mean())
-            if "Volume" in df.columns and len(df) >= 20:
-                tv = (closes * df["Volume"].astype(float)).tail(20).mean() / 1e7
-                if math.isfinite(float(tv)):
-                    turnover_cr = round(float(tv), 1)
+            if "Volume" in df.columns:
+                vols = df["Volume"].astype(float).clip(lower=0.0)
+                if len(df) >= 20:
+                    tv = (closes * vols).tail(20).mean() / 1e7
+                    if math.isfinite(float(tv)):
+                        turnover_cr = round(float(tv), 1)
+                log_vols = [math.log1p(float(v)) for v in vols.tolist()]
+                vz = causal_mad_zscore(log_vols, window=60, min_obs=20)
+                if vz is not None and math.isfinite(vz):
+                    vol_mad_z = round(float(vz), 2)
+
+            shock_flag = classify_shock_flag(ret_mad_z, vol_mad_z)
 
             # In-process Wilder RSI-14 via ta.py (avoids 50x subprocess startup overhead)
             try:
@@ -420,6 +508,9 @@ def _enrich_single_row(row: dict, ta_mod) -> dict:
         "above_sma50": above_sma50,
         "above_sma200": above_sma200,
         "avg_turnover_cr": turnover_cr,
+        "ret_mad_z": ret_mad_z,
+        "vol_mad_z": vol_mad_z,
+        "shock_flag": shock_flag,
         "sparkline": spark,
     }
 
@@ -434,9 +525,14 @@ def enrich_with_ta(rows: list[dict]) -> list[dict]:
         return list(pool.map(lambda r: _enrich_single_row(r, ta_mod), rows))
 
 
+def _escape_script_json(raw_json: str) -> str:
+    """Prevent premature </script> termination when embedding JSON inside HTML."""
+    return raw_json.replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
 def build_report_html(payload: dict, live_server: bool = False, embed_streamlit: bool = False) -> str:
     """Build the standalone, animated Interactive Quantitative Report HTML embedding the scan JSON."""
-    data_json = json.dumps(payload, ensure_ascii=False)
+    data_json = _escape_script_json(json.dumps(payload, ensure_ascii=False))
     live_flag = "true" if live_server else "false"
     embed_flag = "true" if embed_streamlit else "false"
     body_cls = (
@@ -566,10 +662,13 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
       <div class="lg:col-span-2 bg-slate-900/80 border border-slate-800 rounded-xl p-5">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div>
-            <h2 class="text-base font-semibold">Momentum Signals &amp; Leaders (`momentum.py scan`)</h2>
+            <h2 class="text-base font-semibold">Momentum Signals &amp; Leaders <code class="text-xs font-mono px-1.5 py-0.5 rounded bg-slate-800 text-indigo-300 font-normal ml-1">momentum.py scan</code></h2>
             <p class="text-xs text-slate-400">Bursts, episodic pivots, and RS ≥ 85 leaders near 52-week highs</p>
           </div>
-          <span id="candidateCount" class="text-xs font-mono px-2.5 py-1 rounded bg-slate-800 text-slate-300"></span>
+          <div class="flex items-center gap-2 shrink-0">
+            <span id="gateBadge" class="text-[11px] font-mono font-semibold px-2.5 py-1 rounded border whitespace-nowrap"></span>
+            <span id="candidateCount" class="text-xs font-mono px-2.5 py-1 rounded bg-slate-800 text-slate-300 whitespace-nowrap"></span>
+          </div>
         </div>
         <div id="watchlistCards" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
       </div>
@@ -580,7 +679,7 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
       <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h2 class="text-base font-semibold">Complete NIFTY 50 Relative Strength Screener</h2>
-          <p class="text-xs text-slate-400">Click column headers to sort · End-of-day yfinance data · Educational analysis only</p>
+          <p class="text-xs text-slate-400">Click column headers to sort · MAD Z (causal 60D): |z| ≥ 2.5 <span class="text-amber-300">Elevated</span>, ≥ 3.5 <span class="text-rose-300">Extreme !</span> · Educational analysis only</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <input id="searchInput" type="text" placeholder="Search symbol..." class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-indigo-500" />
@@ -610,6 +709,7 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
               <th class="py-2.5 px-2 text-right cursor-pointer" data-sort="r12m">12M %</th>
               <th class="py-2.5 px-2 text-right cursor-pointer" data-sort="from_high_pct">vs 52wH</th>
               <th class="py-2.5 px-2 text-right cursor-pointer" data-sort="rsi14">RSI(14)</th>
+              <th class="py-2.5 px-2 text-right cursor-pointer" data-sort="ret_mad_z">MAD Z</th>
               <th class="py-2.5 px-2 text-center">60D Trend</th>
             </tr>
           </thead>
@@ -631,6 +731,10 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
 
     let sortKey = "rs_rating";
     let sortAsc = false;
+
+    function esc(v) {{
+      return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }}
 
     function fmtNum(v, d = 2) {{
       return v === null || v === undefined ? "—" : Number(v).toLocaleString("en-IN", {{ minimumFractionDigits: d, maximumFractionDigits: d }});
@@ -684,16 +788,21 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
       const up = Number(n.change) >= 0;
       const chgCls = up ? "text-emerald-400 bg-emerald-500/15 border-emerald-500/30" : "text-rose-400 bg-rose-500/15 border-rose-500/30";
       const sign = up ? "+" : "";
+      const intra = n.intraday_snapshot;
+      const intraNote = intra
+        ? `<div class="mt-1.5"><span class="inline-flex items-center px-2 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-[11px] font-mono text-amber-300 whitespace-nowrap">Intraday (${{esc(intra.quote_time_ist)}}): ${{fmtNum(intra.current)}} (${{Number(intra.change) >= 0 ? "+" : ""}}${{Number(intra.change_pct).toFixed(2)}}%)</span></div>`
+        : "";
       el.innerHTML = `
         <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div class="shrink-0">
-            <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">NIFTY 50 Index (${{n.quote_time_ist || n.session_date || DATA.as_of}})</div>
+            <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">NIFTY 50 Index (${{esc(n.quote_time_ist || n.session_date || DATA.as_of)}})</div>
             <div class="flex items-center gap-2 mt-0.5">
               <span class="text-xl xl:text-2xl font-bold font-mono text-white">${{fmtNum(n.current)}}</span>
               <span class="text-[11px] font-mono font-semibold px-2 py-0.5 rounded border ${{chgCls}}">
                 ${{sign}}${{fmtNum(n.change)}} (${{sign}}${{Number(n.change_pct).toFixed(2)}}%)
               </span>
             </div>
+            ${{intraNote}}
           </div>
           <div class="flex-1 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
             <div class="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-2 min-w-0">
@@ -836,28 +945,48 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
 
     function renderWatchlist() {{
       const wl = DATA.watchlist || [];
-      document.getElementById("candidateCount").textContent = `${{DATA.candidates ?? wl.length}} candidates`;
+      const gatedOut = Number(DATA.gated_out_count || 0);
+      const preview = DATA.advisory_preview || [];
+      const fallbackMax = {{ confirmed: 5, pressure: 2, rally: 1, correction: 0 }};
+      const maxNewRaw = DATA.regime_detail?.regime?.max_new_positions;
+      const maxNew = Number.isFinite(Number(maxNewRaw)) ? Number(maxNewRaw) : (fallbackMax[DATA.regime_label] ?? 5);
+      const gateEl = document.getElementById("gateBadge");
+      if (gateEl) {{
+        const degraded = Boolean(DATA.regime_degraded);
+        const gateCls = (degraded || maxNew === 0)
+          ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+          : (gatedOut > 0)
+            ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
+            : "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
+        gateEl.className = "text-[11px] font-mono font-semibold px-2.5 py-1 rounded border whitespace-nowrap " + gateCls;
+        gateEl.textContent = degraded
+          ? `Gate: FAIL-CLOSED (0/${{maxNew}})`
+          : `Gate: ${{DATA.regime_enforced ? "ENFORCED" : "ADVISORY"}} (${{wl.length}}/${{maxNew}})`;
+      }}
+      const enforcedTag = DATA.regime_enforced && gatedOut > 0 ? ` · ${{gatedOut}} gated` : "";
+      document.getElementById("candidateCount").textContent = `${{DATA.candidates ?? wl.length}} candidates${{enforcedTag}}`;
       const box = document.getElementById("watchlistCards");
       if (!wl.length) {{
-        box.innerHTML = `<div class="col-span-2 text-xs text-slate-400 bg-slate-950/70 border border-slate-800 rounded-lg p-4">
-          No strict burst, pivot, or ≥85 RS breakout candidates passed all filters today. See the full NIFTY 50 Relative Strength table below for top-ranked stocks.
-        </div>`;
+        const msg = (DATA.regime_enforced && gatedOut > 0)
+          ? `Regime gate (${{esc((DATA.regime_label || "correction").toUpperCase())}}) blocked all ${{gatedOut}} candidate(s) from admission.${{preview.length ? " Preview: " + preview.slice(0, 5).map(p => esc(p.symbol)).join(", ") : ""}}`
+          : "No strict burst, pivot, or ≥85 RS breakout candidates passed all filters today. See the full NIFTY 50 Relative Strength table below for top-ranked stocks.";
+        box.innerHTML = `<div class="col-span-2 text-xs text-slate-400 bg-slate-950/70 border border-slate-800 rounded-lg p-4">${{msg}}</div>`;
         return;
       }}
       box.innerHTML = wl.map((item, idx) => `
         <div class="animate-card rounded-lg border border-slate-800 bg-slate-950/80 p-3.5 space-y-2" style="animation-delay:${{idx * 60}}ms">
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2">
-              <span class="font-bold text-sm text-white">${{item.symbol}}</span>
-              <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300">RS ${{item.rs_rating ?? "—"}}</span>
+              <span class="font-bold text-sm text-white">${{esc(item.symbol)}}</span>
+              <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300">RS ${{esc(item.rs_rating ?? "—")}}</span>
             </div>
-            <span class="text-xs font-mono text-emerald-300">Score ${{item.score}}</span>
+            <span class="text-xs font-mono text-emerald-300">Score ${{esc(item.score)}}</span>
           </div>
           <div class="flex flex-wrap gap-1.5">
-            ${{(item.signals || []).map(sig => `<span class="text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">${{sig}}</span>`).join("")}}
-            ${{(item.flags || []).map(flg => `<span class="text-[11px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">${{flg}}</span>`).join("")}}
+            ${{(item.signals || []).map(sig => `<span class="text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">${{esc(sig)}}</span>`).join("")}}
+            ${{(item.flags || []).map(flg => `<span class="text-[11px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">${{esc(flg)}}</span>`).join("")}}
           </div>
-          <p class="text-xs text-slate-400 leading-relaxed">${{item.reason}}</p>
+          <p class="text-xs text-slate-400 leading-relaxed">${{esc(item.reason)}}</p>
         </div>
       `).join("");
     }}
@@ -907,21 +1036,24 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
 
       document.getElementById("screenerBody").innerHTML = rows.map(s => {{
         const rsColor = (s.rs_rating ?? 0) >= 80 ? "bg-emerald-500/20 text-emerald-300" : (s.rs_rating ?? 0) >= 50 ? "bg-indigo-500/20 text-indigo-300" : "bg-slate-800 text-slate-400";
+        const shockCls = s.shock_flag === "EXTREME" ? "text-rose-300" : s.shock_flag === "ELEVATED" ? "text-amber-300" : "text-slate-400";
+        const madLabel = s.ret_mad_z == null ? "—" : `${{Number(s.ret_mad_z) > 0 ? "+" : ""}}${{Number(s.ret_mad_z).toFixed(2)}}`;
         return `
           <tr class="hover:bg-slate-800/40 transition-colors">
-            <td class="py-2.5 px-2"><span class="font-mono font-semibold px-2 py-0.5 rounded ${{rsColor}}">${{s.rs_rating ?? "—"}}</span></td>
+            <td class="py-2.5 px-2"><span class="font-mono font-semibold px-2 py-0.5 rounded ${{rsColor}}">${{esc(s.rs_rating ?? "—")}}</span></td>
             <td class="py-2.5 px-2 font-semibold text-white">
-              ${{s.symbol}}
+              ${{esc(s.symbol)}}
               ${{s.rs_new_high ? '<span class="ml-1 text-[10px] px-1 py-0.5 rounded bg-sky-500/20 text-sky-300">RS Hi</span>' : ''}}
             </td>
-            <td class="py-2.5 px-2 text-slate-400">${{s.sector}}</td>
+            <td class="py-2.5 px-2 text-slate-400">${{esc(s.sector)}}</td>
             <td class="py-2.5 px-2 text-right font-mono">${{fmtNum(s.close)}}</td>
             <td class="py-2.5 px-2 text-right font-mono ${{pctClass(s.day_chg_pct)}}">${{fmtPct(s.day_chg_pct)}}</td>
             <td class="py-2.5 px-2 text-right font-mono ${{pctClass(s.returns?.["3m"])}}">${{fmtPct(s.returns?.["3m"])}}</td>
             <td class="py-2.5 px-2 text-right font-mono ${{pctClass(s.returns?.["6m"])}}">${{fmtPct(s.returns?.["6m"])}}</td>
             <td class="py-2.5 px-2 text-right font-mono ${{pctClass(s.returns?.["12m"])}}">${{fmtPct(s.returns?.["12m"])}}</td>
             <td class="py-2.5 px-2 text-right font-mono text-slate-300">${{fmtPct(s.from_high_pct)}}</td>
-            <td class="py-2.5 px-2 text-right font-mono text-slate-300">${{s.rsi14 ?? "—"}}</td>
+            <td class="py-2.5 px-2 text-right font-mono text-slate-300">${{esc(s.rsi14 ?? "—")}}</td>
+            <td class="py-2.5 px-2 text-right font-mono ${{shockCls}}" title="Causal return MAD Z-score">${{madLabel}}${{s.shock_flag === "EXTREME" ? " !" : ""}}</td>
             <td class="py-2.5 px-2 text-center">${{sparkSvg(s.sparkline)}}</td>
           </tr>
         `;
@@ -1140,6 +1272,20 @@ def build_report_html(payload: dict, live_server: bool = False, embed_streamlit:
 """
 
 
+def _run_regime_safe(regime_args: list[str]) -> dict:
+    """Run regime.py causally; fail closed to Correction (max_new=0) on any error."""
+    try:
+        data = run_skill_json(REGIME_SCRIPT, [*regime_args, "--causal-ftd"])
+        data["degraded"] = False
+        return data
+    except Exception as exc:
+        return {
+            "regime": {"label": "Correction", "exposure_ceiling_pct": 0, "max_new_positions": 0},
+            "degraded": True,
+            "warning": f"Fail-closed fallback triggered: {exc}",
+        }
+
+
 def generate_report() -> dict:
     """Fetch NIFTY 50 data, run quantitative skill kernels, save outputs atomically, and return payload."""
     with _PIPELINE_LOCK:
@@ -1150,14 +1296,8 @@ def generate_report() -> dict:
         if fetch_info["vix"] is not None:
             regime_args.extend(["--vix", str(fetch_info["vix"])])
 
-        def _run_regime() -> dict:
-            try:
-                return run_skill_json(REGIME_SCRIPT, regime_args)
-            except Exception as exc:
-                return {"regime": "confirmed", "warning": str(exc)}
-
         with ThreadPoolExecutor(max_workers=2) as pool:
-            regime_fut = pool.submit(_run_regime)
+            regime_fut = pool.submit(_run_regime_safe, regime_args)
             rs_fut = pool.submit(
                 run_skill_json,
                 MOMENTUM_SCRIPT,
@@ -1168,7 +1308,7 @@ def generate_report() -> dict:
 
         regime_label = detect_regime_label(regime_data)
 
-        # 2. Regime-conditioned scan + parallel in-process TA enrichment
+        # 2. Regime-conditioned scan + parallel in-process TA & MAD Z-score enrichment
         with ThreadPoolExecutor(max_workers=2) as pool:
             scan_fut = pool.submit(
                 run_skill_json,
@@ -1190,20 +1330,31 @@ def generate_report() -> dict:
             stocks_enriched = stocks_fut.result()
 
         watchlist_clean = _sanitize_watchlist(scan_data.get("watchlist", []))
+        advisory_clean = _sanitize_watchlist(scan_data.get("advisory_preview", []))
 
         as_of_raw = rs_data.get("as_of") or datetime.now(IST).date().isoformat()
         as_of_str = str(as_of_raw)[:10]
+        bench_as_of = str(fetch_info.get("nifty_as_of") or regime_data.get("as_of") or as_of_str)[:10]
+        as_of_skew = as_of_str != bench_as_of
+        partial_bar = _is_nse_intraday_partial_bar(bench_as_of)
 
         payload = {
             "as_of": as_of_str,
+            "benchmark_as_of": bench_as_of,
+            "as_of_skew": as_of_skew,
+            "intraday_partial_bar": partial_bar,
             "generated_at_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST"),
             "india_vix": fetch_info["vix"],
             "nifty_index": fetch_info.get("nifty_index"),
             "regime_label": regime_label,
+            "regime_degraded": bool(regime_data.get("degraded", False)),
+            "regime_enforced": bool(scan_data.get("regime_enforced", False)),
+            "gated_out_count": int(scan_data.get("gated_out_count", 0) or 0),
             "regime_detail": regime_data,
             "bench_rating": rs_data.get("bench_rating"),
             "candidates": scan_data.get("candidates", 0),
             "watchlist": watchlist_clean,
+            "advisory_preview": advisory_clean,
             "rejected": scan_data.get("rejected", {}),
             "stocks": stocks_enriched,
         }
@@ -1230,6 +1381,9 @@ def generate_report() -> dict:
                 "Above_50DMA": s["above_sma50"],
                 "Above_200DMA": s["above_sma200"],
                 "Avg_Turnover_Cr": s["avg_turnover_cr"],
+                "Ret_MAD_Z": s["ret_mad_z"],
+                "Vol_MAD_Z": s["vol_mad_z"],
+                "Shock_Flag": s["shock_flag"],
             })
         _atomic_write_csv(pd.DataFrame(csv_rows), OUTPUT_DIR / "nifty50_rs_table.csv")
 

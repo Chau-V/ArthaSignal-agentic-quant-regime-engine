@@ -778,7 +778,7 @@ def _q(s: str) -> str:
     return f'"{s}"' if " " in s else s
 
 
-def scan(stocks, bench, cfg):
+def scan(stocks, bench, cfg, gate: dict | None = None):
     by = {st["name"]: st for st in stocks}
     rs_rows, rs_skipped, bench_rating = rs_table(stocks, bench, cfg.rs_high_days, cfg.min_turnover_cr)
     rs = {r["symbol"]: r for r in rs_rows}
@@ -845,17 +845,28 @@ def scan(stocks, bench, cfg):
             continue
         out.append(e)
     out.sort(key=lambda e: (-e["score"], e["symbol"]))
-    shown = out[:cfg.top] if cfg.top else out
+    top_pool = out[:cfg.top] if cfg.top else out
+    regime_enforced = gate is not None and gate.get("max_new") is not None
+    if regime_enforced:
+        limit = max(0, int(gate["max_new"]))
+        shown = top_pool[:limit]
+        advisory_preview = top_pool[limit:]
+        gated_out_count = max(0, len(out) - len(shown))
+    else:
+        shown = top_pool
+        advisory_preview = []
+        gated_out_count = 0
     bench_arg = (f"--benchmark-csv {_q(cfg.benchmark_csv)}" if cfg.benchmark_csv else
                  f"--benchmark {cfg.benchmark}" if cfg.benchmark else None)
     tradable = [e for e in shown if not any(f in ("UC", "UC?") or f.startswith("band") for f in e["flags"])]
     for e in tradable[:3]:
         e["handoff"] = _handoff(e, bench_arg)
-    for e in shown:
+    for e in shown + advisory_preview:
         for k in ("bursts", "pivots"):
             e[k] = [{"date": x["date"], "score": x["score"], "entry_ref": x["entry_ref"], "stop_ref": x["stop_ref"],
                      "risk_pct": x["risk_pct"], "notes": x["notes"]} for x in e[k]]
-    return {"watchlist": shown, "candidates": len(out), "bench_rating": bench_rating,
+    return {"watchlist": shown, "advisory_preview": advisory_preview, "gated_out_count": gated_out_count,
+            "regime_enforced": regime_enforced, "candidates": len(out), "bench_rating": bench_rating,
             "rejected": {"bursts": len(b_rej), "pivots": len(p_rej)}, "rs_skipped": rs_skipped}
 
 
@@ -970,8 +981,13 @@ def print_scan(res, stocks, skipped, cfg):
     _head("Momentum watchlist", stocks, skipped, None,
           f" | {res['candidates']} candidate(s), top {len(res['watchlist'])}")
     print(res["regime"]["gate"])
+    if res.get("regime_enforced") and res.get("gated_out_count"):
+        print(f"Regime gate active: admitted {len(res['watchlist'])}, gated out {res['gated_out_count']} candidate(s).")
     if not res["watchlist"]:
-        print("Nothing on the watchlist: no bursts, pivots or RS leaders passed the filters.")
+        if res.get("regime_enforced") and res.get("gated_out_count"):
+            print("Watchlist intentionally empty: regime gate blocks new entries.")
+        else:
+            print("Nothing on the watchlist: no bursts, pivots or RS leaders passed the filters.")
     else:
         print(f"{'#':>3} {'Symbol':<14}{'Close':>10} {'RS':>4} {'vs 52wH':>8} {'Score':>6}  Signals")
         for k, e in enumerate(res["watchlist"], 1):
@@ -1131,7 +1147,7 @@ def _run(a) -> int:
     # scan
     a.burst_days = a.days or 5
     a.pivot_days = a.days or 10
-    res = {**meta, **scan(stocks, bench, a), "regime": gate}
+    res = {**meta, **scan(stocks, bench, a, gate=gate), "regime": gate}
     print(dump(res)) if a.json else print_scan(res, stocks, skipped, a)
     return 0
 

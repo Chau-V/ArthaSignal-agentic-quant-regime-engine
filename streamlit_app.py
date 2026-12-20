@@ -6,6 +6,7 @@ serve_engine.py while running thread-safe live yfinance refreshes.
 """
 from __future__ import annotations
 
+import html as _html
 import threading
 import time
 from concurrent.futures import Future
@@ -214,10 +215,13 @@ def run_cached_scan() -> dict:
 
 def get_initial_payload() -> dict:
     """Run an initial live scan on first visit."""
+    global _LAST_SHARED_SCAN_TS
     if "payload" not in st.session_state:
         with st.spinner("Fetching live NIFTY 50 factor & regime data via yfinance..."):
             st.session_state["payload"] = run_cached_scan()
-            st.session_state["last_scan_ts"] = time.time()
+            now_ts = time.time()
+            st.session_state["last_scan_ts"] = now_ts
+            _LAST_SHARED_SCAN_TS = max(_LAST_SHARED_SCAN_TS, now_ts)
     if "replay_nonce" not in st.session_state:
         st.session_state["replay_nonce"] = 0
     return st.session_state["payload"]
@@ -284,7 +288,7 @@ def render_top_header(payload: dict) -> None:
                 Tool-grounded Agentic AI, regime-conditioned non-stationary time-series inference &amp; cross-sectional factor engine
               </p>
               <p style="font-size:0.75rem; line-height:1; color:#94a3b8; margin:0.75rem 0 0 0; padding:0;">
-                As of {payload.get('as_of', '—')} · Benchmark: NIFTY ({payload.get('bench_rating', '—')} RS) · Generated {payload.get('generated_at_ist', '—')}
+                As of {_html.escape(str(payload.get('as_of', '—')))} · Benchmark: NIFTY ({_html.escape(str(payload.get('bench_rating', '—')))} RS) · Generated {_html.escape(str(payload.get('generated_at_ist', '—')))}
               </p>
             </div>
             """,
@@ -297,7 +301,7 @@ def render_top_header(payload: dict) -> None:
         st.markdown(
             f"<div style='text-align:right; width:100%; margin:0; padding:0; line-height:1;'>"
             f"<span style='{badge_styles} box-sizing:border-box; height:2.15rem; padding:0 0.75rem; border-radius:0.5rem; font-size:0.75rem; line-height:1; font-weight:600; display:inline-flex; align-items:center; white-space:nowrap;'>"
-            f"Market Regime: {regime_label}{vix_text}</span></div>",
+            f"Market Regime: {_html.escape(regime_label)}{_html.escape(vix_text)}</span></div>",
             unsafe_allow_html=True,
         )
 
@@ -378,7 +382,7 @@ def main() -> None:
         )
         with status_col:
             st.markdown(
-                f"<div style='width:100%; max-width:100%; overflow:hidden; text-overflow:ellipsis; height:2.25rem; line-height:2.25rem; text-align:right; font-family:ui-monospace,monospace; font-size:0.72rem; color:#cbd5e1; white-space:nowrap;'>{status_text}</div>",
+                f"<div style='width:100%; max-width:100%; overflow:hidden; text-overflow:ellipsis; height:2.25rem; line-height:2.25rem; text-align:right; font-family:ui-monospace,monospace; font-size:0.72rem; color:#cbd5e1; white-space:nowrap;'>{_html.escape(status_text)}</div>",
                 unsafe_allow_html=True,
             )
         with btn_col:
@@ -394,7 +398,6 @@ def main() -> None:
     def live_section() -> None:
         if mode == "Auto" and (time.time() - st.session_state.get("last_scan_ts", 0)) >= max(15, secs - 1):
             refresh_payload(force=False, min_fresh_secs=min(15.0, float(secs) * 0.5))
-            st.rerun()
 
         html = run_pipeline.build_report_html(
             st.session_state["payload"],

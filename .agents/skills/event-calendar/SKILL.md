@@ -50,7 +50,7 @@ MM/DD exit 2, using the same parser as `results-season`. All times are IST.
 Where the reference file has rows for a category, it replaces the rule estimates for those dates.
 RBI, FOMC and US CPI have no dependable rule, so they appear only from the file.
 
-## Refreshing dates (Claude's job)
+## Refreshing dates (agent's job)
 
 1. Run `staleness` at the start of a planning session. It warns when a tracked category (RBI,
    FOMC, BLS, MSCI, GDP) ends within `--days`, when upcoming rows were verified more than
