@@ -12,8 +12,8 @@ output/
 output/arthasignal_report.html
 _site/
 
-# Local spec / agent notes (never push to GitHub)
-GEMINI.md
-
-# Environment secrets
+# Secrets & local broker credentials
 .env
+*.token.json
+secrets.toml
+.streamlit/secrets.toml
