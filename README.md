@@ -1,6 +1,6 @@
 # ArthaSignal — Agentic Quantitative & Regime-Gated Engine
 
-*Built by Chau* · [Repository](https://github.com/Chau-V/ArthaSignal-agentic-quant-regime-engine) · [Live Interactive System (GitHub Pages)](https://chau-v.github.io/ArthaSignal-agentic-quant-regime-engine/)
+*Built by Chau* · [Repository](https://github.com/Chau-V/ArthaSignal-agentic-quant-regime-engine) · [Live Interactive System (GitHub Pages)](https://chau-v.github.io/ArthaSignal-agentic-quant-regime-engine/) · [Live Signal Console (Streamlit)](https://arthasignal-agentic-quant-regime-engine.streamlit.app)
 
 An applied AI and quantitative inference engine investigating **tool-grounded agentic reasoning** and **regime-conditioned decisioning** on noisy, non-stationary financial time series (evaluated empirically on the 50-constituent NSE NIFTY 50 microstructure testbed). Rather than permitting an LLM to compute returns, indicators, or risk metrics in-context, ArthaSignal enforces strict separation between stochastic natural-language reasoning and **deterministic Python inference kernels** (regime.py, momentum.py, ta.py, backtest.py, and 35 modular skills in [.agents/skills/](.agents/skills/)) communicating exclusively over structured JSON contracts.
 
@@ -8,7 +8,7 @@ An applied AI and quantitative inference engine investigating **tool-grounded ag
 
 * **RQ1 — Zero-Hallucination Agent-Tool Decoupling:** Can typed JSON contracts (`--json`) across modular domain kernels eliminate arithmetic and time-series drift while preserving human-auditable rationales?
 * **RQ2 — Regime Conditioning as an Inductive Bias:** Does conditioning cross-sectional momentum qualification on a macro state-machine (Confirmed, Pressure, Rally, Correction) reduce tail drawdowns compared to unconditional rule execution?
-* **RQ3 — Explainability & Sample Efficiency:** On limited daily equity histories ($N \approx 500$ bars per asset), how do transparent, low-degree-of-freedom factor rankings and state-machine gates behave relative to transaction costs and drawdown risk?
+* **RQ3 — Explainability & Sample Efficiency:** On limited daily equity histories ($N \approx 500$ bars in the live 2-year scan; $N \approx 2,472$ median bars in the 10-year ablation), how do transparent, low-degree-of-freedom factor rankings and state-machine gates behave relative to transaction costs and drawdown risk?
 
 ## Two-Tier Hybrid Architecture
 
@@ -77,7 +77,7 @@ Computes **50 / 200 DMA** trend flags, **20-day average turnover (₹ Cr)**, **6
 To flag tail shocks without being distorted by extreme outliers or future data, `run_pipeline.py` computes **strictly causal rolling MAD Z-scores** on daily return (%) and $\ln(1 + \mathrm{Volume})$ using only the 60 sessions strictly **preceding** bar $t$ (bar $t$ is excluded from median/MAD estimation):
 
 ```math
-z_{\mathrm{MAD}, t} = \frac{0.6745 \cdot \left(x_t - \operatorname{median}(x_{t-60:t-1})\right)}{\operatorname{median}\!\left(\left|x_{t-60:t-1} - \operatorname{median}(x_{t-60:t-1})\right|\right)}
+z_{\mathrm{MAD}, t} = \frac{0.6745 \cdot \left(x_t - \mathrm{median}(x_{t-60:t-1})\right)}{\mathrm{median}\!\left(\left|x_{t-60:t-1} - \mathrm{median}(x_{t-60:t-1})\right|\right)}
 ```
 
 Each stock is tagged `EXTREME` ($\max(|z_{\mathrm{ret}}|, z_{\mathrm{vol}}^{+}) \ge 3.5$), `ELEVATED` ($\ge 2.5$), or `NORMAL`.
@@ -109,7 +109,7 @@ To test **RQ2** empirically with zero look-ahead bias, [run_ablation.py](run_abl
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
 | `donchian-breakout` | 200-DMA Gate | 50 | +2.13 pp [+0.32, +5.30] | 0.0009 (34/50) | -1.04 pp [-1.48, +0.37] | 0.0893 (20/50) |
 | `donchian-breakout` | Regime State-Machine (Causal) | 50 | +1.87 pp [+0.36, +2.95] | 0.0079 (36/50) | -0.65 pp [-1.37, +0.39] | 0.0284 (21/50) |
-| `sma-cross` | 200-DMA Gate | 50 | +3.85 pp [+1.05, +5.14] | 0.0045 (34/50) | -2.16 pp [-3.09, -0.77] | 0.0000 (13/50) |
+| `sma-cross` | 200-DMA Gate | 50 | +3.85 pp [+1.05, +5.14] | 0.0045 (34/50) | -2.16 pp [-3.09, -0.77] | < 0.0001 (13/50) |
 | `sma-cross` | Regime State-Machine (Causal) | 50 | +2.27 pp [+0.00, +4.07] | 0.0441 (30/50) | -2.07 pp [-3.40, -0.60] | 0.0001 (17/50) |
 | `52w-high` | 200-DMA Gate | 50 | +0.00 pp [+0.00, +0.18] | 0.0086 (21/50) | +0.00 pp [-0.06, +0.01] | 0.9537 (18/50) |
 | `52w-high` | Regime State-Machine (Causal) | 50 | +1.77 pp [+0.02, +2.79] | 0.0013 (34/50) | -0.05 pp [-0.40, +0.33] | 0.5570 (21/50) |
@@ -123,14 +123,14 @@ To test **RQ2** empirically with zero look-ahead bias, [run_ablation.py](run_abl
 | Regime State-Machine (Causal) | +1.22% / -37.34% | +0.75% / -37.95% | -0.41% / -40.36% | -1.36% / -41.31% |
 
 **Key Empirical Findings:**
-* **Statistically Significant Drawdown Compression (All 6 Pairs, p < 0.05):** Both the 200-DMA baseline and the causal `regime.py` 4-state machine significantly compressed max drawdown vs. unconditional execution (Wilcoxon $p \le 0.0441$ across all 6 strategy–gate pairs; improved on 30–36/50 symbols for `donchian-breakout`, `sma-cross`, and `52w-high`+State-Machine).
-* **Breakout vs. Trend-Following Trade-Off:** On the sparse breakout rule (`52w-high`), the causal 4-state machine outperformed the naive 200-DMA baseline (-27.85% vs. -30.05% vs. -32.36% Max DD, $p = 0.0013$) with virtually no CAGR penalty (-0.05 pp, $p = 0.5570$). On slower trend-following (`sma-cross`), gating sacrificed ~2.1 pp CAGR ($p \le 0.0001$) due to lag during V-shaped recoveries (e.g., post-March 2020).
+* **Statistically Significant Drawdown Compression (All 6 Pairs, p < 0.05):** Both the 200-DMA baseline and the causal `regime.py` 4-state machine significantly compressed max drawdown vs. unconditional execution (Wilcoxon $p \le 0.0441$ across all 6 strategy–gate pairs; improved on 30–36/50 symbols for `donchian-breakout`, `sma-cross`, and `52w-high`+State-Machine, and 21/50 with 17 ties for `52w-high`+200-DMA).
+* **Breakout vs. Trend-Following Trade-Off:** On the sparse breakout rule (`52w-high`), the causal 4-state machine achieved lower median max drawdown than both baselines (-27.85% vs. -30.05% 200-DMA vs. -32.36% unconditional; state-machine vs. unconditional $p = 0.0013$) with virtually no CAGR penalty (-0.05 pp, $p = 0.5570$). On slower trend-following (`sma-cross`), gating sacrificed ~2.1 pp CAGR ($p < 0.001$; `0.000032` for 200-DMA, `0.000108` for state-machine) due to lag during V-shaped recoveries (e.g., post-March 2020).
 * **Multiple-Testing & Cash-Yield Reality Check:** Crediting a 6.5% liquid T-bill proxy on flat days raises median Sharpe substantially (`donchian-breakout` -0.18 → +0.05; `sma-cross` +0.07 → +0.24; `52w-high` -0.42 → +0.04). Even so, none of the naive single-asset technical rules cleared the **9-variant multiple-testing luck hurdle (Sharpe = 0.48)** or beat passive buy-and-hold (+15.13% CAGR, -53.94% Max DD) over India's secular 10-year bull market.
 * **Why Episodes ≠ Bars:** Counting consecutive suppressed signal bars as **distinct episodes** separates true blocked entry opportunities (e.g., 987 episodes vs. 1,401 raw suppressed bars for `donchian-breakout` + State-Machine).
 
-## Proposed Part-Time PhD Research Roadmap
+## Future Enhancements & Planned Extensions
 
-ArthaSignal establishes a verified deterministic baseline; planned graduate-level extensions intentionally kept **out of the current rule-based engine** until supported by proper covariates and out-of-sample evaluation include:
+ArthaSignal establishes a verified deterministic baseline; planned engineering and statistical extensions intentionally kept **out of the current rule-based engine** until supported by proper covariates and out-of-sample evaluation include:
 
 1. **Probabilistic Latent-State Regime Models:** Benchmark the rule-based state machine (`regime.py`) against **Hidden Markov Models (HMM)** and **Bayesian Online Changepoint Detection** to quantify lag vs. false-alarm Pareto frontiers.
 2. **Causal Discovery & Confounder Attribution:** Integrate external macro covariates (US 10Y yields, Brent crude, USD/INR, FII/DII flows) to separate true causal regime drivers from spurious equity-tape correlation.
@@ -169,7 +169,7 @@ Every commit and scheduled build runs **22 automated offline tests** in [tests/t
 * **Core & Data Engineering:** Python 3.11, pandas, yfinance, requests
 * **Agentic & Quantitative Architecture:** 35 modular `--json` skill engines (.agents/skills/), regime.py, momentum.py, ta.py, backtest.py
 * **Visualization & Serving Interfaces:** Tailwind CSS & JavaScript, Starlette + Uvicorn (async ASGI), Streamlit, Jupyter Notebook ([arthasignal_lab.ipynb](arthasignal_lab.ipynb))
-* **Deployment & CI/CD:** GitHub Actions ([.github/workflows/deploy.yml](.github/workflows/deploy.yml)), GitHub Pages, Streamlit Community Cloud
+* **Deployment & CI/CD:** GitHub Actions ([.github/workflows/deploy.yml](.github/workflows/deploy.yml)), [GitHub Pages](https://chau-v.github.io/ArthaSignal-agentic-quant-regime-engine/), [Streamlit Community Cloud](https://arthasignal-agentic-quant-regime-engine.streamlit.app)
 
 ## Project Structure
 
