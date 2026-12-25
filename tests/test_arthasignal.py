@@ -345,6 +345,7 @@ class TestHygieneAndArtifacts(unittest.TestCase):
             PROJECT_DIR / "streamlit_app.py",
             PROJECT_DIR / "run_ablation.py",
             PROJECT_DIR / "arthasignal_lab.ipynb",
+            PROJECT_DIR / ".github" / "workflows" / "ci.yml",
             PROJECT_DIR / ".github" / "workflows" / "deploy.yml",
             PROJECT_DIR / ".streamlit" / "config.toml",
             PROJECT_DIR / ".gitignore",

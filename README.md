@@ -29,7 +29,7 @@ flowchart LR
     Orchestrator --> S2["serve_engine.py (Starlette + Uvicorn ASGI :8765)"]
     Orchestrator --> S3["streamlit_app.py (Live Signal Console)"]
     Orchestrator --> S4["arthasignal_lab.ipynb (Jupyter Research Lab)"]
-    Orchestrator --> S5[".github/workflows/deploy.yml (CI + GitHub Pages)"]
+    Orchestrator --> S5[".github/workflows/ci.yml → deploy.yml (CI-Gated GitHub Pages)"]
     Normalize --> Ablation["run_ablation.py + backtest.py (Offline Ablation)"]
     Skills[".agents/skills/ (35 Tier-2 --json Agent Tools)"] -.->|"Typed Contracts"| Regime
 ```
@@ -151,12 +151,12 @@ ArthaSignal establishes a verified deterministic baseline; planned engineering a
 | **Two-Tier Control Separation** | Deterministic Python pipeline ([run_pipeline.py](run_pipeline.py)) separated from Tier-2 `--json` agent skills ([.agents/skills/](.agents/skills/)) | Guarantees reproducible scheduled snapshots while giving LLM agents verifiable numerical tools |
 | **Concurrency, Async & Caching** | [serve_engine.py](serve_engine.py) uses Starlette + Uvicorn async ASGI with `asyncio.shield` single-flight coalescing, HTML caching by `mtime`, and refresh cooldown; [streamlit_app.py](streamlit_app.py) uses `@st.cache_data(ttl=180)` + `Future` single-flight coalescing; [run_pipeline.py](run_pipeline.py) enforces fail-closed regime fallback, subprocess timeouts, parallel TA/MAD enrichment, and atomic `os.replace` writes | Eliminates duplicate yfinance scans, prevents hung-subprocess deadlocks, and keeps EOD vs. intraday snapshots strictly separated |
 | **Cross-Platform I/O Isolation** | Skill subprocesses enforce `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8` | Eliminates Windows cp1252 encoding failures on Unicode glyphs (₹, →, ≥) |
-| **Automated CI/CD Quality Gates** | [.github/workflows/deploy.yml](.github/workflows/deploy.yml) runs `py_compile`, offline `unittest` ([tests/](tests/)), and scheduled builds every **15 minutes** during NSE hours (09:15–15:45 IST, Mon–Fri) | Blocks regressions in RS math, Wilder RSI(14), regime gating, or path/artifact hygiene prior to deployment |
+| **Automated CI/CD Quality Gates** | [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `py_compile` and offline `unittest` ([tests/](tests/), incl. `TestAblationBenchmark`) on pushes/PRs to `main`; [.github/workflows/deploy.yml](.github/workflows/deploy.yml) deploys GitHub Pages only after `ci.yml` passes (and refreshes data every **15 minutes** during NSE hours, 09:15–15:45 IST, Mon–Fri, without re-running tests) | Blocks regressions in RS math, Wilder RSI(14), regime gating, ablation helpers, or path/artifact hygiene prior to deployment while keeping scheduled refreshes fast |
 | **Empirical Data Caveats** | Uses delayed public yfinance feeds, raw split-adjusted OHLCV (`auto_adjust=False`), and current index constituents | Built for swing/EOD research and screening rather than tick-level execution |
 
 ## Verification & Reproducibility
 
-Every commit and scheduled build runs **22 automated offline tests** in [tests/test_arthasignal.py](tests/test_arthasignal.py) verifying:
+Every push and pull request to `main` runs **22 automated offline tests** via [.github/workflows/ci.yml](.github/workflows/ci.yml) in [tests/test_arthasignal.py](tests/test_arthasignal.py) before [.github/workflows/deploy.yml](.github/workflows/deploy.yml) publishes to GitHub Pages (15-minute scheduled NSE refreshes skip tests and only fetch fresh data), verifying:
 * Exact 40/20/20/20 recency-weighted RS arithmetic and [1, 99] cross-sectional ranking.
 * Wilder RSI(14) smoothing recursion and edge cases (all-up 100.0, flat 50.0).
 * Strict regime gating enforcement (`correction` → empty `watchlist` + `advisory_preview` + `gated_out_count`), fail-closed `_run_regime_safe()`, and subprocess timeout handling.
@@ -169,14 +169,15 @@ Every commit and scheduled build runs **22 automated offline tests** in [tests/t
 * **Core & Data Engineering:** Python 3.11, pandas, yfinance, requests
 * **Agentic & Quantitative Architecture:** 35 modular `--json` skill engines (.agents/skills/), regime.py, momentum.py, ta.py, backtest.py
 * **Visualization & Serving Interfaces:** Tailwind CSS & JavaScript, Starlette + Uvicorn (async ASGI), Streamlit, Jupyter Notebook ([arthasignal_lab.ipynb](arthasignal_lab.ipynb))
-* **Deployment & CI/CD:** GitHub Actions ([.github/workflows/deploy.yml](.github/workflows/deploy.yml)), [GitHub Pages](https://chau-v.github.io/ArthaSignal-agentic-quant-regime-engine/), [Streamlit Community Cloud](https://arthasignal-agentic-quant-regime-engine.streamlit.app)
+* **Deployment & CI/CD:** GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml), [.github/workflows/deploy.yml](.github/workflows/deploy.yml)), [GitHub Pages](https://chau-v.github.io/ArthaSignal-agentic-quant-regime-engine/), [Streamlit Community Cloud](https://arthasignal-agentic-quant-regime-engine.streamlit.app)
 
 ## Project Structure
 
 ```text
 ArthaSignal-agentic-quant-regime-engine/
 ├── .agents/skills/              # 35 modular deterministic quant & market-analysis skills
-├── .github/workflows/deploy.yml # Scheduled NSE market-hours CI (py_compile + unittest + Pages)
+├── .github/workflows/ci.yml     # Push/PR CI gate (py_compile + 22 offline unittest checks)
+├── .github/workflows/deploy.yml # Scheduled NSE market-hours refresh + Pages deploy (gated by ci.yml)
 ├── .streamlit/config.toml       # Dark theme configuration aligned with report styling
 ├── tests/                       # Offline deterministic unit tests (RS, RSI, regime, ablation, hygiene)
 ├── run_pipeline.py              # Tier-1 deterministic pipeline & report/JSON/CSV builder
