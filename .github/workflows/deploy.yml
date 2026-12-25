@@ -1,7 +1,10 @@
 name: ArthaSignal Regime & Factor Engine
 
 on:
-  push:
+  workflow_run:
+    workflows: ["ArthaSignal CI"]
+    types:
+      - completed
     branches:
       - main
   schedule:
@@ -22,10 +25,16 @@ concurrency:
 
 jobs:
   build:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event != 'pull_request')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -36,13 +45,10 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
 
-      - name: Run syntax verification (py_compile)
-        run: python -m py_compile run_pipeline.py serve_engine.py streamlit_app.py run_ablation.py tests/test_arthasignal.py
-
-      - name: Run deterministic unit tests
-        run: python -m unittest discover -s tests -v
-
       - name: Run ArthaSignal regime and factor pipeline
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         run: python run_pipeline.py --no-open
 
       - name: Prepare GitHub Pages site
