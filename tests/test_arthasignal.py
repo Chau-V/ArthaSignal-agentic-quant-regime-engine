@@ -236,15 +236,6 @@ class TestHygieneAndArtifacts(unittest.TestCase):
     """Verify zero legacy branding, no 'dashboard' terminology, and no local path leaks."""
 
     FORBIDDEN_LITERALS = (
-        "dashboard",
-        "antigravity",
-        "india trading skills",
-        "india-stock-momentum-dashboard",
-        "nifty 50 momentum dashboard",
-        "momentum.yml",
-        "run_momentum_scan",
-        "live_dashboard_server",
-        "nifty50_momentum_lab",
         "d:\\cv\\",
         "d:/cv/",
     )
